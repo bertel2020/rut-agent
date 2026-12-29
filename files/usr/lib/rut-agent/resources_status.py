@@ -8,15 +8,14 @@
 # gleich ZWEIMAL (einmal in "memory", einmal in "swap") - ein simpler
 # 'sed s/.*"total":\([0-9]*\).*/'-Ansatz (Greedy-Match) wuerde durch die
 # Verschachtelung versehentlich swap.total statt memory.total liefern,
-# live vor dem Einbau als Fallstrick erkannt. Dieselbe Begruendung wie
+# Dieselbe Begruendung wie
 # mobile_status.py fuer verschachteltes ubus-JSON.
 #
 # "load" sind die drei Linux-Load-Averages, aber um 65536 skaliert
-# (Kernel-Konvention) - live anhand plausibler Werte bestaetigt
-# (28288/65536 ~ 0.43 passte zu einem ruhigen System).
+# (Kernel-Konvention), z.B. 28288/65536 ~ 0.43.
 #
-# "cpu_cores" kommt aus /proc/cpuinfo (auf dem RUTX50 live 4 Kerne
-# bestaetigt) und dient nur dazu, die Load-Werte im GUI als Balken
+# "cpu_cores" kommt aus /proc/cpuinfo (RUTX50: 4 Kerne)
+# und dient nur dazu, die Load-Werte im GUI als Balken
 # (Prozent der Gesamt-Rechenleistung) darstellen zu koennen.
 #
 # Optionales argv[1]: Pfad zu einer Ringpuffer-Verlaufsdatei (JSON-Array
@@ -32,7 +31,7 @@ import subprocess
 import sys
 import time
 
-# 60 Samples * POLL_INTERVAL_SYSTEM (Default jetzt 60s, siehe
+# 60 Samples * POLL_INTERVAL_SYSTEM (60s in der Vorlage
 # /etc/rut-agent.conf) = 1 Stunde sichtbarer Verlauf im GUI. Haengt
 # bewusst nicht dynamisch von POLL_INTERVAL_SYSTEM ab (waere ein
 # weiterer Parameter durchzureichen) - bei einem geaenderten Intervall

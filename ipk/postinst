@@ -1,9 +1,9 @@
 #!/bin/sh
 # postinst - laeuft nach opkg install/upgrade, wenn alle Paketdateien
-# (siehe data.tar.gz = files/) schon an ihrem Zielort liegen (live
-# geprueft: Dateien unter /etc/... landen dank Teltonikas opkg-Aufbau
-# WIRKLICH unter /etc/..., alles andere (usr/, www/) unter
-# /usr/local/... - siehe docs/technik.md "IPK-Paket"). Legt die eigene
+# (siehe data.tar.gz = files/) an ihrem Zielort liegen (Dateien unter
+# /etc/... landen dank Teltonikas opkg-Aufbau WIRKLICH unter /etc/...,
+# alles andere (usr/, www/) unter /usr/local/... - siehe
+# docs/technik.md "Paket bauen"). Legt die eigene
 # uhttpd-Instanz an (falls noch nicht vorhanden) und (neu)startet den
 # Dienst - macht denselben Job wie install.sh's letzte zwei Schritte,
 # nur als Paket-Hook statt SSH-Choreografie.
@@ -23,14 +23,11 @@ if ! uci get uhttpd.rut_agent >/dev/null 2>&1; then
 fi
 
 # HTTPS zusaetzlich zu HTTP, mit Teltonikas EIGENEM Zertifikat (dasselbe,
-# das https://<router-ip>/ auch nutzt) statt einem eigenen - siehe
-# docs/technik.md "GUI". Eigener Block AUSSERHALB des if oben, damit ein
-# Upgrade einer VOR dieser Version installierten Instanz die Option
-# ebenfalls nachtraeglich bekommt. "enable_https=1" ist zusaetzlich zu
-# "listen_https"/"cert"/"key" noetig - /etc/init.d/uhttpd's
-# start_instance() liest diese drei sonst gar nicht erst aus (live
-# gefunden: kein Fehler, einfach stillschweigend kein -s-Flag in der
-# uhttpd-Kommandozeile).
+# das https://<router-ip>/ nutzt). Eigener Block AUSSERHALB des if oben,
+# damit auch ein Upgrade einer vorhandenen Instanz die Option bekommt.
+# "enable_https=1" ist zusaetzlich zu "listen_https"/"cert"/"key" noetig -
+# /etc/init.d/uhttpd's start_instance() liest diese drei sonst gar nicht
+# aus (kein Fehler, nur kein -s-Flag in der uhttpd-Kommandozeile).
 if [ -r "$CERT_FILE" ] && [ -r "$KEY_FILE" ]; then
 	uci set uhttpd.rut_agent.enable_https='1'
 	uci set uhttpd.rut_agent.listen_https="$GUI_PORT_HTTPS"

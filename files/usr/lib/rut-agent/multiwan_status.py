@@ -1,6 +1,6 @@
 #!/usr/local/usr/bin/python3
 # multiwan_status.py - fasst 'ubus call mwan3 status' (WAN-Failover/
-# Balancing, live gefunden per 'ubus -v list mwan3') zu einer flachen
+# Balancing) zu einer flachen
 # Liste zusammen. Dieselbe Begruendung wie mobile_status.py: das
 # Original ist ein Objekt mit dynamischen Interface-Namen als Schluessel
 # plus verschachtelten policies[]/track_ip[] - in POSIX-sh/sed nicht mehr
@@ -13,9 +13,9 @@
 # sonst ethernet).
 #
 # "traffic_percent" kommt aus der 'mwan_default'-Policy (die Policy, die
-# mwan3.default_rule.use_policy in uci referenziert - live geprueft,
-# siehe docs/technik.md) - RutOS' eigene "Network traffic distribution"-Spalte
-# zeigt vermutlich denselben Wert.
+# mwan3.default_rule.use_policy in uci referenziert). Dass RutOS' Spalte
+# "Network traffic distribution" denselben Wert zeigt, ist nicht am Geraet
+# bestaetigt.
 #
 # "primary" (zusaetzliches Top-Level-Feld, fuer rut-agent.sh's
 # Failover-Alert/-Verlauf, siehe dort): das "up"-Interface mit dem

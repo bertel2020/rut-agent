@@ -1,21 +1,19 @@
 #!/bin/sh
 # rut-agent-api - CGI-Backend fuer das GUI (www/rut-agent/index.html).
 # Von uhttpd ausgefuehrt (Standard-OpenWrt-CGI: Datei unter /www/cgi-bin/,
-# ausfuehrbar, Shebang) - siehe docs/technik.md "GUI" zur Voraussetzung, dass
-# uhttpds cgi-bin ueberhaupt aktiv ist (mit probe.sh pruefen).
+# ausfuehrbar, Shebang) - siehe docs/technik.md "Rechte im GUI"; uhttpds
+# cgi-bin muss aktiv sein (mit probe.sh pruefen).
 #
 # Sicherheit/Architektur: dieses Skript laeuft unter uhttpd als
-# unprivilegierter User (UID 575 "uhttpd", live bestaetigt) - es kann
-# selbst kein $CONF (mode 600, root) lesen und keine privilegierten
-# Aktionen (uci/reboot/...) ausfuehren. Auth laeuft daher ueber
-# ubus_login()/ubus_session_valid() (common.sh) - ein echter RUT-Login
-# (root oder ein anderer RutOS-Benutzer) gegen rpcd/ubus, KEIN separates
-# GUI_TOKEN mehr. Privilegierte Aktionen (control/save-config/restart)
-# werden NICHT hier ausgefuehrt, sondern als kleine Kommandodatei in
-# $CACHE_DIR abgelegt und vom Daemon (root, laeuft schon als procd-
-# Dienst) binnen ~5s abgeholt - siehe common.sh Kopfkommentar und
-# rut-agent.sh's process_gui_commands(). Kein direktes Root-Ausfuehren
-# vom unprivilegierten CGI aus.
+# unprivilegierter User (UID 575 "uhttpd") - es kann $CONF (mode 600,
+# root) nicht lesen und keine privilegierten Aktionen (uci/reboot/...)
+# ausfuehren. Auth laeuft ueber ubus_login()/ubus_session_valid()
+# (common.sh), also den echten RutOS-Login (root oder ein anderer
+# RutOS-Benutzer) gegen rpcd/ubus. Privilegierte Aktionen
+# (control/save-config/restart) werden NICHT hier ausgefuehrt, sondern als
+# kleine Kommandodatei in $CMD_DIR abgelegt und vom Daemon (root) binnen
+# ~5s abgeholt - siehe common.sh Kopfkommentar und rut-agent.sh's
+# process_gui_commands().
 
 LIB_DIR="$(dirname "$0")/../../usr/lib/rut-agent"
 [ -r "${LIB_DIR}/common.sh" ] || LIB_DIR="/usr/local/usr/lib/rut-agent"
@@ -72,9 +70,8 @@ json_error() {
 
 # Kommando-Datei fuer den Daemon ablegen (siehe common.sh Kopfkommentar).
 # Atomar per mv, damit der Daemon nie eine halbgeschriebene Datei sieht.
-# CMD_DIR statt CACHE_DIR (siehe common.sh) - eigene, nur uhttpd:uhttpd
-# gehoerende Dropbox statt des allgemeinen, jetzt nur noch lesbaren
-# Status-Cache-Ordners.
+# CMD_DIR statt CACHE_DIR (siehe common.sh): eigene, nur uhttpd:uhttpd
+# gehoerende Dropbox; der Status-Cache ist fuer das CGI nur lesbar.
 queue_cmd() {
 	# $1=Dateiname (ohne Pfad) $2=Inhalt
 	tmp="${CMD_DIR}/.tmp.$$.$1"
@@ -113,13 +110,12 @@ if [ "$action" = "login" ]; then
 fi
 
 # ---------------------------------------------------------------------------
-# Auth fuer alle anderen Aktionen - echte RUT-ubus-Session statt Token.
-# Auch rein lesende Aktionen (status/config) dahinter, koennten Netz-/
-# SIM-Infos preisgeben. sid kommt per POST-Body (bzw. Query-String als
-# Fallback fuer evtl. GET-Aufrufe) - KEIN Custom-Header mehr (X-Agent-
-# Session war hier frueher vorgesehen, live aber widerlegt: diese
-# uhttpd-Instanz reicht CGI-Skripten keine beliebigen Custom-Header
-# durch, siehe docs/technik.md "Sicherheitshärtung").
+# Auth fuer alle anderen Aktionen ueber die RutOS-ubus-Session.
+# Auch rein lesende Aktionen (status/config) liegen dahinter, sie koennten
+# Netz-/SIM-Infos preisgeben. sid kommt per POST-Body (bzw. Query-String
+# als Fallback fuer GET-Aufrufe), nicht als eigener HTTP-Header: diese
+# uhttpd-Instanz reicht CGI-Skripten keine Custom-Header durch (siehe
+# docs/technik.md "Rechte im GUI").
 # ---------------------------------------------------------------------------
 sid="$(qs_get sid "$params" 2>/dev/null)"
 
@@ -128,15 +124,13 @@ if ! ubus_session_valid "$sid"; then
 	exit 0
 fi
 
-# Zusaetzliche Rollenpruefung fuer schreibende/steuernde Aktionen (siehe
-# eine gueltige Sitzung allein sagt nichts darueber aus, ob der
-# angemeldete Nutzer diese Aktion ausfuehren darf.
-# Lesende Aktionen (status/config/config_export/logs) brauchen nur eine
-# gueltige Sitzung, wie bisher. "root"/"admin" sind auf diesem Geraet
-# aktuell die einzigen vergebenen rpcd-Gruppen (siehe
-# ubus_session_group()) - RutOS' eigene, restriktivere "user"-Gruppe
-# faellt hier bewusst durch, analog zu deren eigenem ACL-Ausschluss von
-# "network*".
+# Zusaetzliche Rollenpruefung fuer schreibende/steuernde Aktionen: eine
+# gueltige Sitzung allein sagt nichts darueber aus, ob der angemeldete
+# Nutzer diese Aktion ausfuehren darf. Lesende Aktionen
+# (status/config/config_export/logs) brauchen nur eine gueltige Sitzung.
+# Erlaubt sind die rpcd-Gruppen "root"/"admin" (siehe
+# ubus_session_group()); RutOS' restriktivere "user"-Gruppe faellt bewusst
+# durch, analog zu deren ACL-Ausschluss von "network*".
 case "$action" in
 save-config | restart | control)
 	group="$(ubus_session_group "$sid")"
@@ -195,15 +189,11 @@ do_status() {
 }
 
 do_config() {
-	# Kommt jetzt aus dem Status-Cache (vom Daemon per publish_agent_config()
-	# gepflegt) statt direkt aus $CONF gelesen zu werden - dieses Skript
-	# kann $CONF (mode 600, root) als UID 575 gar nicht lesen, siehe
-	# Kopfkommentar. Dateiname kommt vom MQTT-Topic "service/router/
-	# agent_config" (mqtt_pub()'s '/' -> '_'), NICHT vom Projektnamen -
-	# bleibt "router" auch nach der rut-agent-Umbenennung (sonst
-	# Verwechslungsgefahr mit einem echten "rut_agent"-Praefix, siehe
-	# 2026-09-20 Bug: sed-Rename hatte diesen String versehentlich
-	# mitgetroffen, "config" fehlte dadurch komplett im GUI).
+	# Kommt aus dem Status-Cache (vom Daemon per publish_agent_config()
+	# gepflegt), da dieses Skript $CONF (mode 600, root) nicht lesen kann.
+	# Der Dateiname folgt dem MQTT-Topic "service/router/agent_config"
+	# (mqtt_pub()'s '/' -> '_'), nicht dem Projektnamen - daher "router",
+	# nicht "rut_agent".
 	f="${CACHE_DIR}/service_router_agent_config"
 	if [ -r "$f" ]; then
 		json_response "$(cat "$f")"
@@ -269,7 +259,7 @@ do_restart() {
 
 # Log-Auszug fuers Admin-Tab (Troubleshooting ohne SSH). 'logread' laeuft
 # auch unter uhttpds unprivilegiertem User erfolgreich (Gruppe "logd",
-# live per 'id uhttpd' bestaetigt) - anders als $CONF also kein
+# (per 'id uhttpd') - anders als $CONF also kein
 # Root-Privileg noetig. Filtert auf "rut-agent" (matched sowohl die
 # eigenen logger-Zeilen als auch procd's Service-Events fuer diesen
 # Dienst) statt das komplette, viel groessere Systemlog zu liefern.

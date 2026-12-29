@@ -111,7 +111,7 @@ All images show sample data.
 | To build the package | macOS or Linux |
 | Broker | any MQTT broker on your network; not needed for the GUI alone |
 
-Other models and firmware versions are untested. `probe.sh` checks on the router, read-only, whether the expected interfaces exist.
+Other models and firmware versions are untested. `probe.sh` checks on the router whether the expected interfaces exist, without changing any settings.
 
 ## Quick start
 

@@ -1,6 +1,6 @@
 #!/usr/local/usr/bin/python3
 # wifi_clients.py - listet aktuell verbundene WLAN-Clients ueber ALLE
-# gerade aktiven hostapd-ubus-Objekte (live gefunden: pro tatsaechlich
+# gerade aktiven hostapd-ubus-Objekte (pro tatsaechlich
 # sendender SSID/Radio-Kombination existiert ein eigenes 'hostapd.<if>'-
 # Objekt, z.B. nur 'hostapd.wlan0-1' solange nur eine der drei
 # konfigurierten SSIDs aktiv ist - dynamisch per 'ubus list' ermittelt,
@@ -13,8 +13,7 @@
 # Bewusst NUR die gut dokumentierten, ueber OpenWrt-hostapd-Implemen-
 # tierungen hinweg stabilen Felder ("signal", "connected_time") - andere
 # Felder wie rx_rate/tx_rate haben je nach hostapd-Version unklare
-# Einheiten und wurden hier nicht ungeprueft uebernommen (am Geraet
-# aktuell kein verbundener Client zum Gegenpruefen vorhanden).
+# Einheiten; ihre Auswertung ist nicht am Geraet bestaetigt.
 #
 # Optionale argv[1]/argv[2]: State- bzw. Verlaufsdatei fuers Erkennen
 # von Verbindungs-/Trennungs-Events (Diff gegen die zuletzt gesehene
@@ -83,13 +82,11 @@ def build_ssid_map():
 # Namensaufloesung MAC -> Geraetename, zwei Quellen (statisch bevorzugt):
 # 1. UCI dhcp.@host[]-Eintraege (feste DHCP-Reservierungen, "ubus call
 #    uci get" statt 'uci show dhcp' geparst - liefert strukturiertes
-#    JSON, kein sed/awk auf UCI-Text-Export noetig). Live am Geraet
-#    bestaetigt: genau hier stehen sinnvolle Namen fuer Geraete,
-#    die sonst nur als MAC auftauchen wuerden.
+#    JSON, kein sed/awk auf UCI-Text-Export noetig). Dort stehen die
+#    Namen fuer Geraete, die sonst nur als MAC auftauchen wuerden.
 # 2. /tmp/dhcp.leases (dnsmasq, vom Client selbst beim DHCP-Request
 #    gemeldeter Hostname) als Fallback fuer Geraete ohne feste
-#    Reservierung - am Geraet aktuell leer (0 Bytes), aber schadet nicht
-#    als Fallback fuer z.B. spaeter angeschlossene Laptops/Handys.
+#    Reservierung.
 # uci_dhcp wird vom Aufrufer (main()) einmal geholt und hier sowie in
 # build_static_hosts() wiederverwendet, statt zweimal per ubus abzufragen.
 def build_host_name_map(uci_dhcp):
@@ -144,10 +141,10 @@ def write_json_atomic(path, data):
 
 # $1=state_path (MAC -> {ssid,ifname} der zuletzt gesehenen Clients)
 # $2=history_path (Ringpuffer der letzten HIST_MAX Verbindungs-/
-# Trennungs-Events). UNSICHER/bewusst in Kauf genommen: der allererste
-# Poll nach einem Dienst-/Router-Start hat noch keinen State - meldet
-# dann einmalig alle GERADE verbundenen Clients als "joined" (kein
-# Dauerzustand, dasselbe Verhalten wie beim Multi-WAN-Failover-Verlauf).
+# Trennungs-Events). Bewusst in Kauf genommen: der allererste Poll nach
+# einem Dienst-/Router-Start hat noch keinen State und meldet dann
+# einmalig alle gerade verbundenen Clients als "joined" (wie beim
+# Multi-WAN-Failover-Verlauf).
 def update_client_history(state_path, history_path, current):
     try:
         with open(state_path) as f:

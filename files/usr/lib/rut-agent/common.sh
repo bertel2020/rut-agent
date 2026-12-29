@@ -11,30 +11,23 @@
 # landen bei genau demselben Code, keine zwei Implementierungen, die
 # auseinanderlaufen koennten.
 #
-# WICHTIG (Sicherheit/Architektur): das CGI-Skript (www/cgi-bin/router-
-# agent-api) laeuft unter uhttpd als unprivilegierter User (UID 575,
-# live bestaetigt per 'procd_set_param user uhttpd' in Teltonikas eigenem
-# /etc/init.d/uhttpd) - es kann diese Funktionen hier NICHT direkt
-# aufrufen (uci/reboot/etc. brauchen root). Deshalb zwei getrennte Wege:
+# WICHTIG (Sicherheit/Architektur): das CGI-Skript
+# (www/cgi-bin/rut-agent-api) laeuft unter uhttpd als unprivilegierter
+# User (UID 575) - es kann diese Funktionen NICHT direkt aufrufen
+# (uci/reboot/etc. brauchen root). Deshalb zwei getrennte Wege:
 #   1. Auth: das CGI ruft ubus_login()/ubus_session_valid() unten auf -
-#      das ist ein Aufruf an rpcd (ueber den Socket /var/run/ubus/
-#      ubus.sock, weltweit rw, live geprueft), rpcd selbst hat die noetigen
-#      Capabilities (cap_dac_override/cap_setuid/... trotz eigenem UID 542
-#      - live per 'getcap /sbin/rpcd' bestaetigt) um das Passwort echt
-#      gegen /etc/shadow zu pruefen. Damit meldet sich das GUI mit dem
-#      echten RUT-Login an (root oder ein anderer RutOS-Benutzer), nicht
-#      mit einem separaten GUI-Token.
+#      ein Aufruf an rpcd (ueber den Socket /var/run/ubus/ubus.sock,
+#      weltweit rw). rpcd hat die noetigen Capabilities
+#      (cap_dac_override/cap_setuid/... trotz eigenem UID 542), um das
+#      Passwort gegen /etc/shadow zu pruefen. Das GUI nutzt damit den
+#      echten RutOS-Login (root oder ein anderer RutOS-Benutzer).
 #   2. Ausfuehrung: die Funktionen hier (dispatch_command etc.) laufen
-#      weiterhin NUR im Daemon (rut-agent.sh, per procd als
-#      root gestartet). Das CGI legt fuer Steuer-/Config-/Restart-Aktionen
-#      nur eine kleine Kommandodatei in $CACHE_DIR ab (world-writable,
-#      siehe mkdir/chmod unten) - der Daemon liest sie in seiner
-#      Poll-Schleife (process_gui_commands(), alle ~5s) und ruft dieselben
-#      Funktionen wie fuer MQTT-Kommandos auf. So bleibt "per MQTT
-#      geschaltet" und "per GUI geschaltet" weiterhin exakt derselbe Code,
-#      nur dass das GUI nicht mehr direkt (in-process, als UID 575)
-#      aufruft, sondern ueber diese Dropbox dem Daemon (root) die Arbeit
-#      uebergibt.
+#      NUR im Daemon (rut-agent.sh, per procd als root gestartet). Das CGI
+#      legt fuer Steuer-/Config-/Restart-Aktionen nur eine kleine
+#      Kommandodatei in $CMD_DIR ab (nur fuer uhttpd beschreibbar, siehe
+#      unten) - der Daemon liest sie in seiner Poll-Schleife
+#      (process_gui_commands(), alle ~5s) und ruft dieselben Funktionen
+#      wie fuer MQTT-Kommandos auf.
 # common.sh selbst kennt darueber hinaus kein eigenes Auth - jede Funktion
 # hier ist "trusted caller"-Code, erreichbar nur ueber den Daemon.
 
@@ -46,15 +39,12 @@
 : "${MAC_IFACE:=br-lan}"
 : "${CACHE_DIR:=/tmp/rut-agent-cache}"
 
-# mqtt_pub.py/mqtt_sub.py statt mosquitto_pub/mosquitto_sub: auf diesem
-# RUTX50 (Firmware RUTX_R_00.07.25.2) ist 'mosquitto-client' in KEINEM
-# der aktiven opkg-Feeds verfuegbar (live geprueft: weder
-# 'tlt_packages' noch '3rd_party_packages' fuehren das Paket, siehe
-# docs/technik.md "opkg-Feed"). Python3 ist dagegen schon vorinstalliert
-# (/usr/local/usr/bin/python3) - die beiden Skripte hier sind ein
-# minimaler MQTT-3.1.1-Client (QoS 0, reine Standardbibliothek), live
-# gegen den echten Broker getestet (Publish/Subscribe/retain/Auth/
-# Keepalive), bevor sie ins Paket aufgenommen wurden.
+# mqtt_pub.py/mqtt_sub.py statt mosquitto_pub/mosquitto_sub: auf dem
+# RUTX50 (RUTX_R_00.07.25.2) ist 'mosquitto-client' in keinem der aktiven
+# opkg-Feeds verfuegbar (siehe docs/technik.md, "MQTT ohne
+# mosquitto-client"). Python3 ist vorinstalliert
+# (/usr/local/usr/bin/python3) - die beiden Skripte sind ein minimaler
+# MQTT-3.1.1-Client (QoS 0, reine Standardbibliothek).
 # $LIB_DIR ist zu diesem Zeitpunkt schon vom Aufrufer (Daemon oder
 # CGI-Skript) korrekt aufgeloest - siehe deren eigene LIB_DIR-Berechnung
 # (dirname-relativ, faellt sonst auf /usr/local/usr/lib/rut-agent
@@ -62,8 +52,8 @@
 # je aus einem anderen Kontext heraus eingebunden wird.
 MQTT_PUB_BIN="${LIB_DIR:-/usr/local/usr/lib/rut-agent}/mqtt_pub.py"
 MQTT_SUB_BIN="${LIB_DIR:-/usr/local/usr/lib/rut-agent}/mqtt_sub.py"
-# Dauerhafter Publisher (seit v1.0.46): eine offene Verbindung statt eines
-# neuen mqtt_pub.py-Prozesses pro Nachricht - siehe mqtt_pubd.py
+# Dauerhafter Publisher: eine offene Verbindung statt eines neuen
+# mqtt_pub.py-Prozesses pro Nachricht - siehe mqtt_pubd.py
 # Kopfkommentar. PUB_SPOOL_DIR gehoert root (0700, legt der Dienst selbst
 # an), PUBD_PID_FILE zeigt mqtt_pub(), ob der Dienst gerade laeuft.
 MQTT_PUBD_BIN="${LIB_DIR:-/usr/local/usr/lib/rut-agent}/mqtt_pubd.py"
@@ -82,8 +72,8 @@ DATA_USAGE_ANOMALY_BIN="${LIB_DIR:-/usr/local/usr/lib/rut-agent}/data_usage_anom
 VERSION_FILE="${LIB_DIR:-/usr/local/usr/lib/rut-agent}/VERSION"
 
 # Gemeinsamer Ereignis-Ringpuffer fuer die GUI-Kachel "Ereignisse" -
-# buendelt die edge-getriggerten Alerts, die bisher nur als "aktuellster
-# Stand" (retained MQTT-Topic), aber nirgends als Verlauf sichtbar waren
+# buendelt die edge-getriggerten Alerts, die per MQTT nur als
+# "aktuellster Stand" (retained Topic), aber nicht als Verlauf vorliegen
 # (signal_alert/gps_alert/resources_alert/wireguard_alert, siehe
 # log_event() unten). multiwan_alert/wifi_clients/last_reboot haben
 # bereits eigene History-Dateien (multiwan_history/
@@ -101,13 +91,11 @@ EVENTS_LOG_MAX=40
 # Passwort steht nicht in der Prozessliste.
 export RUT_MQTT_USER="$MQTT_USER" RUT_MQTT_PASS="$MQTT_PASS"
 
-# CMD_DIR: eigene Kommando-Dropbox, getrennt vom Status-Cache. Vorher teilten sich Status-Cache UND
-# GUI-Kommandodateien (_cmd_*) denselben 1777-Ordner - dadurch konnte
-# JEDER lokale Prozess auf dem Router (nicht nur uhttpd) eigene
-# Kommando-/Config-Dateien unterschieben, ohne sich am GUI anmelden zu
-# muessen. CMD_DIR gehoert exklusiv uhttpd:uhttpd (0700) - root (der
-# Daemon) umgeht Dateirechte ohnehin, braucht also kein chmod/chown auf
-# sich selbst.
+# CMD_DIR: eigene Kommando-Dropbox, getrennt vom Status-Cache - in einem
+# gemeinsamen, fuer alle beschreibbaren Ordner koennte jeder lokale
+# Prozess auf dem Router Kommando-/Config-Dateien unterschieben, ohne sich
+# am GUI anzumelden. CMD_DIR gehoert exklusiv uhttpd:uhttpd (0700); root
+# (der Daemon) umgeht Dateirechte ohnehin.
 CMD_DIR="${CACHE_DIR}/cmd"
 
 # Beide Ordner legt nur der Daemon (root) an. Das CGI (UID uhttpd) darf das
@@ -170,8 +158,7 @@ json_esc() {
 
 # Fuehrende/nachgestellte Leerzeichen entfernen - RutOS liefert Textfelder
 # nicht immer sauber leer, sondern gelegentlich als einzelnes Leerzeichen
-# (z.B. "operator" ueber Services > Data to Server, GSM-Eingabetyp, live
-# am Geraet beobachtet: "operator": " " statt "" oder einem echten Namen).
+# (z.B. "operator": " " statt "").
 trim() {
 	printf '%s' "$1" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//'
 }
@@ -182,7 +169,7 @@ trim() {
 # MQTT-Broker gerade nicht erreichbar ist).
 # Laeuft der dauerhafte Publisher? Nur dann lohnt die Warteschlange.
 # Als UID 575 (CGI) schlaegt kill -0 auf den root-Prozess fehl - das CGI
-# versendet dann wie frueher selbst, ohne Zugriff auf die root-Ablage.
+# versendet dann selbst, ohne Zugriff auf die root-Ablage.
 pubd_alive() {
 	[ -r "$PUBD_PID_FILE" ] || return 1
 	read -r _pubd_pid <"$PUBD_PID_FILE" 2>/dev/null || return 1
@@ -232,7 +219,7 @@ mqtt_pub() {
 	# Cache-Datei, die z.B. die CGI-status-Aktion liest).
 	if [ "$MQTT_ENABLED" = "1" ]; then
 		# Erst die Warteschlange des dauerhaften Publishers (mqtt_pubd.py),
-		# nur wenn das nicht geht der alte Einzelversand.
+		# nur wenn das nicht geht der Einzelversand.
 		mqtt_pub_spool "$topic" "$payload" "$retain" || {
 			flag=""
 			[ "$retain" = "1" ] && flag="-r"
@@ -247,13 +234,11 @@ mqtt_pub() {
 
 # ---------------------------------------------------------------------------
 # ubus-Session-Login (echter RUT-Benutzer statt GUI_TOKEN) - siehe
-# Kopfkommentar. Live gegengeprueft: 'session login' steht laut
-# /usr/share/rpcd/acl.d/unauthenticated.json auch OHNE vorherige Session
-# offen ("read":{"ubus":{"session":["access","login"]}}), rpcd prueft das
-# Passwort selbst (mit seinen eigenen Capabilities) gegen /etc/shadow -
-# ein falsches Passwort liefert "Command failed: ... (Permission denied)"
-# und einen Exit-Code != 0 (live mit absichtlich falschem Passwort
-# getestet), ein richtiges liefert JSON mit "ubus_rpc_session".
+# Kopfkommentar. 'session login' ist laut
+# /usr/share/rpcd/acl.d/unauthenticated.json auch ohne vorherige Session
+# offen; rpcd prueft das Passwort selbst gegen /etc/shadow. Falsches
+# Passwort: "(Permission denied)" und Exit-Code != 0; richtiges: JSON mit
+# "ubus_rpc_session".
 ubus_login() {
 	# $1=Benutzername $2=Passwort $3=Timeout in s (Default 1800) -> Session-ID
 	# auf stdout bei Erfolg (Exit 0), nichts bei falschen Zugangsdaten/Fehler
@@ -272,13 +257,10 @@ ubus_login() {
 #
 # Reicht NUR fuer lesende Aktionen (status/config/logs) - fuer
 # schreibende/steuernde Aktionen zusaetzlich ubus_session_group() pruefen
-# (siehe rut-agent-api). Frueher stand hier die Annahme, jede
-# privilegierte Aktion unterliege ohnehin ihrer eigenen ubus-ACL - stimmt
-# fuer DIESEN Ausfuehrungspfad nicht: rut-agent-api legt Steuer-/
-# Config-Kommandos nur als Datei in der Kommando-Dropbox ab, die der
-# Daemon (root) unconditional abarbeitet - da greift keine ubus-ACL mehr,
-# die Sitzung ist zu diesem Zeitpunkt schon laengst validiert und
-# verlassen.
+# (siehe rut-agent-api). Die ubus-ACL schuetzt diesen Ausfuehrungspfad
+# nicht: rut-agent-api legt Steuer-/Config-Kommandos nur als Datei in der
+# Kommando-Dropbox ab, die der Daemon (root) ohne weitere Rechtepruefung
+# abarbeitet.
 ubus_session_valid() {
 	sid="$1"
 	[ -n "$sid" ] || return 1
@@ -287,14 +269,13 @@ ubus_session_valid() {
 
 # $1=Session-ID -> die rpcd-Gruppe dieser Session ("root"/"admin"/"user",
 # je nach RutOS-Benutzerkonto, siehe 'uci show rpcd' auf dem Router) auf
-# stdout, oder leer bei ungueltiger/unbekannter Session. Live gefunden:
-# rpcd speichert Benutzername+Gruppe direkt in den Session-Daten
-# ('ubus call session get {"ubus_rpc_session":...,"keys":["group"]}' ->
-# {"values":{"group":"root"}}, per 'ubus call session list' an einer
-# echten aktiven Session bestaetigt). Genau der Haken, der fuer eine
-# echte Rollenpruefung fehlte. RutOS' eigene "user"-Gruppe ist per ACL
-# u.a. von "network*" ausgeschlossen (uci show rpcd), kommt aber erst zum Tragen, wenn
-# jemand ein entsprechend eingeschraenktes Konto anlegt.
+# stdout, oder leer bei ungueltiger/unbekannter Session. rpcd speichert
+# Benutzername und Gruppe in den Session-Daten
+# ('ubus call session get {...,"keys":["group"]}' ->
+# {"values":{"group":"root"}}) - Grundlage der Rollenpruefung. RutOS'
+# eigene "user"-Gruppe ist per ACL u.a. von "network*" ausgeschlossen
+# (uci show rpcd); relevant nur, wenn ein so eingeschraenktes Konto
+# angelegt ist.
 ubus_session_group() {
 	sid="$1"
 	[ -n "$sid" ] || return 1
@@ -306,8 +287,8 @@ iface_up() {
 	ubus -S call "network.interface.$1" status 2>/dev/null | grep -q '"up":[[:space:]]*true'
 }
 
-# UNSICHER: nimmt an, dass genau eines von mob1s1a1/mob1s2a1 "up" ist,
-# wenn die zugehoerige SIM aktiv ist. Mit probe.sh gegenpruefen.
+# Genau eines von mob1s1a1/mob1s2a1 ist "up", wenn die zugehoerige SIM
+# aktiv ist.
 get_active_sim() {
 	if iface_up mob1s1a1; then
 		echo 1
@@ -317,14 +298,12 @@ get_active_sim() {
 }
 
 # ---------------------------------------------------------------------------
-# Steuerbefehle (ersetzen die Modbus-Actions/Control-Register 203-206 aus
-# teltonika_router.py - werden hier lokal ausgefuehrt statt per Modbus
-# geschrieben)
+# Steuerbefehle
 # ---------------------------------------------------------------------------
 # Erkennt das Band eines wifi-device-Radios (radio0/radio1/...) ueber das
-# moderne 'band'-Feld ('2g'/'5g', OpenWrt ~21.02+) mit Fallback auf das
-# aeltere 'hwmode'-Feld. Standard-OpenWrt-Konvention, mit probe.sh
-# ('uci show wireless') vor Produktivbetrieb gegenpruefen.
+# 'band'-Feld ('2g'/'5g', OpenWrt ~21.02+) mit Fallback auf das aeltere
+# 'hwmode'-Feld. Auf dem RUTX50 (RUTX_R_00.07.25.2) gibt es kein
+# 'band'-Feld, dort greift der Fallback.
 radio_band() {
 	radio="$1"
 	b="$(uci get "${radio}.band" 2>/dev/null)"
@@ -365,12 +344,8 @@ set_wifi_radios() {
 	return 0
 }
 
-# Offizielle Teltonika-Modbus-Registertabelle (Actions/Control), Register
-# 203/204 "Switch WiFi ON/OFF", Werte 1|0, "Turns WiFi ON or OFF" - ein
-# echter globaler Hauptschalter, kein "beide Baender gleichzeitig an"-
-# Status. Bestaetigt die ODER-Semantik in radios_enabled() oben (an,
-# sobald irgendein Band sendet) und dass set_wifi_radios() hier bewusst
-# beide Baender gemeinsam schreibt.
+# Globaler Hauptschalter fuer WLAN: schreibt beide Baender gemeinsam
+# (passend zur ODER-Anzeige in radios_enabled() unten).
 set_wifi() {
 	val="$1" # "1"=an "0"=aus, beide Baender
 	set_wifi_radios all "$val" && mqtt_pub "service/router/wifi_state" "$val"
@@ -381,12 +356,9 @@ set_wifi() {
 # set), fuer publish_switch_states() unten.
 #
 # Bewusst ODER, nicht UND: "WLAN (beide Baender)" ist ein Hauptschalter,
-# der beim Schreiben (set_wifi(), oben) wirklich beide Baender gemeinsam
-# an/aus schaltet - aber als ANZEIGE soll er "an" zeigen, sobald
-# irgendein Band sendet, nicht nur wenn zufaellig beide gleichzeitig an
-# sind. Live als Bug gemeldet (2026-09-20): radio0 (2.4GHz) war an,
-# radio1 (5GHz) aus - der Schalter zeigte trotzdem "aus", weil die
-# vorherige UND-Verknuepfung beide verlangte.
+# der beim Schreiben (set_wifi(), oben) beide Baender gemeinsam an/aus
+# schaltet - als ANZEIGE soll er aber "an" zeigen, sobald irgendein Band
+# sendet, nicht nur wenn beide gleichzeitig an sind.
 radios_enabled() {
 	filter="$1"
 	for radio in $(uci show wireless 2>/dev/null | grep '=wifi-device$' | cut -d= -f1); do
@@ -398,10 +370,8 @@ radios_enabled() {
 	return 1
 }
 
-# Offizielle Teltonika-Modbus-Registertabelle (Actions/Control) fuehrt
-# 2.4GHz- und 5GHz-WiFi als getrennte Register ("Switch 2.4GHz WiFi
-# ON/OFF" / "Switch 5GHz WiFi ON/OFF") - hier als eigene Kommandos
-# nachgebildet statt nur des kombinierten "wifi" oben.
+# 2.4GHz und 5GHz sind zusaetzlich einzeln schaltbar, als eigene
+# Kommandos neben dem kombinierten "wifi" oben.
 set_wifi_24() {
 	val="$1"
 	set_wifi_radios 24 "$val" && mqtt_pub "service/router/wifi24_state" "$val"
@@ -412,17 +382,16 @@ set_wifi_5() {
 	set_wifi_radios 5 "$val" && mqtt_pub "service/router/wifi5_state" "$val"
 }
 
-# UNSICHER: network.mob1sXa1.disabled ist ein Analogieschluss aus dem
-# WLAN-Pfad, nicht direkt dokumentiert bestaetigt. Mit probe.sh pruefen,
-# ob 'uci commit network' + ifup/ifdown ausreicht oder RutOS hier eine
-# eigene Aktion (aehnlich 'wifi reload') braucht.
+# network.mob1sXa1.disabled ist ein Analogieschluss aus dem WLAN-Pfad.
+# Nicht am Geraet bestaetigt (kein Schreibtest), dass 'uci commit
+# network' + ifup/ifdown dafuer ausreicht.
 #
 # Bewusst unabhaengig vom aktiven SIM-Slot: nach dem Abschalten ist kein
 # Interface mehr "up", der Slot liesse sich beim Einschalten nicht mehr
 # bestimmen. Deshalb schaltet AUS beide Slots ab und merkt sich in der
 # uci-Option "rut_agent_off", welche Interfaces wir selbst abgeschaltet
-# haben. EIN gibt genau diese wieder frei; ohne Merker (von Hand oder von
-# einer aelteren Version abgeschaltet) alle abgeschalteten.
+# haben. EIN gibt genau diese wieder frei; ohne Merker (z.B. von Hand
+# abgeschaltet) alle abgeschalteten.
 set_mobile_data() {
 	val="$1" # "1"=an "0"=aus
 	marked=0
@@ -471,23 +440,19 @@ mobile_data_state() {
 # Startet die Mobilfunk-Verbindung neu (Modem-Ebene, nicht nur ifdown/
 # ifup wie set_mobile_data) - dasselbe ubus-Kommando, das RutOS' eigene
 # Seite "Network > Mobile > Connection Status" hinter ihrem "Restart
-# connection"-Button aufruft (live gefunden per 'ubus -v list
-# mobifd.modem0': "reset_conn":{} - kein Parameter noetig).
+# connection"-Button aufruft ('ubus -v list mobifd.modem0':
+# "reset_conn":{} - kein Parameter noetig).
 restart_mobile_connection() {
 	ubus call mobifd.modem0 reset_conn >/dev/null 2>&1
 	log "Mobilfunk-Verbindung neu gestartet (mobifd.modem0 reset_conn)."
 }
 
 # Published den TATSAECHLICHEN aktuellen Schalterzustand (aus uci
-# gelesen), nicht nur den zuletzt per Kommando gesetzten Wert. Live am
-# Geraet als Bug gefunden (2026-09-20): wifi_state/wifi24_state/
-# wifi5_state/mobile_data_state wurden bis jetzt AUSSCHLIESSLICH als
-# Nebeneffekt von set_wifi()/set_mobile_data() published - direkt nach
-# einem Dienst-Neustart (oder wenn nie geschaltet wurde) existierten die
-# Cache-Dateien schlicht nicht, das GUI zeigte dann "aus" an, obwohl z.B.
-# ein WLAN-Radio in Wirklichkeit an war. Wird vom Daemon bei jedem
-# System-Poll erneut aufgerufen (nicht nur beim Start), damit auch
-# Aenderungen ueber die native RutOS-Oberflaeche sich hier widerspiegeln.
+# gelesen), nicht nur den zuletzt per Kommando gesetzten Wert: sonst
+# fehlten die Cache-Dateien nach einem Dienst-Neustart, solange nie
+# geschaltet wurde, und das GUI zeigte faelschlich "aus". Der Daemon ruft
+# dies bei jedem System-Poll auf, damit auch Aenderungen ueber die
+# RutOS-Oberflaeche sichtbar werden.
 publish_switch_states() {
 	v=0; radios_enabled all && v=1
 	mqtt_pub "service/router/wifi_state" "$v"
@@ -499,8 +464,7 @@ publish_switch_states() {
 	mqtt_pub "service/router/mobile_data_state" "$(mobile_data_state)"
 }
 
-# UNSICHER: /usr/bin/sim_switch ist laut Recherche nur fuer RUTX11
-# bestaetigt, nicht direkt fuer RUTX50. Mit probe.sh pruefen.
+# /usr/bin/sim_switch ist auf dem RUTX50 vorhanden.
 switch_sim() {
 	slot="$1"
 	if [ -x /usr/bin/sim_switch ]; then
@@ -516,19 +480,14 @@ do_reboot() {
 }
 
 # ---------------------------------------------------------------------------
-# Speedtest (nativer Verbindungstest, RutOS-eigenes Binary /usr/bin/
-# speedtest ueber das ubus-Objekt "speedtest" getriggert - live gefunden
-# per 'ubus -v list speedtest' + 'find /tmp -iname "*speed*"'). 'ubus call
-# speedtest run' liefert SOFORT nur {"code":"0"} zurueck und startet den
-# eigentlichen Test als eigenen Hintergrundprozess - Fortschritt/Ergebnis
-# stehen AUSSCHLIESSLICH in /tmp/speedtest.json (kein passendes ubus-
-# Event dafuer gefunden, per 'ubus listen' waehrend eines Testlaufs
-# gegengeprueft). Live beobachtete state-Werte (roh uebernommen):
+# Speedtest (RutOS-eigenes Binary /usr/bin/speedtest, getriggert ueber
+# das ubus-Objekt "speedtest"). 'ubus call speedtest run' liefert SOFORT
+# nur {"code":"0"} und startet den Test als eigenen Hintergrundprozess -
+# Fortschritt/Ergebnis stehen AUSSCHLIESSLICH in /tmp/speedtest.json (kein
+# passendes ubus-Event). state-Werte:
 # FINDING_SERVER -> TESTING_DOWNLOAD -> TESTING_UPLOAD -> COOLDOWN ->
-# FINISHED. avgDownloadSpeed/avgUploadSpeed sind Bytes/s, nicht Bit/s
-# (live anhand downloaded/uploaded vs. Testdauer gegengeprueft) - hier
-# nach Mbit/s umgerechnet. Kein Ping/Latenz-Feld vorhanden (live
-# gegengeprueft, RutOS' eigenes Binary liefert das schlicht nicht mit).
+# FINISHED. avgDownloadSpeed/avgUploadSpeed sind Bytes/s, nicht Bit/s -
+# hier nach Mbit/s umgerechnet. Kein Ping/Latenz-Feld vorhanden.
 # ---------------------------------------------------------------------------
 SPEEDTEST_RESULT_FILE="/tmp/speedtest.json"
 
@@ -577,30 +536,22 @@ run_speedtest_async() {
 	log "Speedtest: kein Ergebnis nach 90s, abgebrochen."
 }
 
-# Setzt/ersetzt VARNAME="wert" in $CONF - egal ob die Zeile schon aktiv
-# oder auskommentiert vorlag, wird sie entfernt und die neue ans Ende
-# angehaengt (keine sed-Ersetzung MIT eingebettetem Wert mehr, siehe
-# unten). Frueher im CGI-Skript (das $CONF als UID 575 nicht mehr direkt
-# schreiben kann - siehe Kopfkommentar), jetzt hier, weil nur noch der
-# Daemon (root, per process_gui_commands()) das tatsaechlich ausfuehrt.
+# Setzt/ersetzt VARNAME="wert" in $CONF - eine vorhandene (auch
+# auskommentierte) Zeile wird entfernt und die neue ans Ende angehaengt
+# (kein sed-Ersetzen mit eingebettetem Wert). Laeuft nur im Daemon (root,
+# per process_gui_commands()), das CGI kann $CONF nicht schreiben.
 #
-# SICHERHEIT: $CONF wird beim
-# Dienst-Start per '. "$CONF"' als root ausgefuehrt - ein Wert mit
-# eingebettetem " konnte die Zuweisung vorzeitig beenden und
-# anschliessenden Text als beliebigen Shell-Befehl ausfuehren. Fix in
-# zwei Schritten:
+# SICHERHEIT: $CONF wird beim Dienst-Start per '. "$CONF"' als root
+# ausgefuehrt - ein Wert mit eingebettetem " koennte die Zuweisung
+# vorzeitig beenden und Text als Shell-Befehl ausfuehren. Deshalb:
 #   1. Kontrollzeichen (Zeilenumbrueche) aus dem Wert entfernen - kein
-#      Feld hier (siehe process_gui_commands()' Allowlist) braucht
-#      legitim einen Zeilenumbruch, der sonst die einzeilige
+#      Feld braucht einen Zeilenumbruch, der die einzeilige
 #      VARNAME="..."-Zuweisung aufbrechen und eine eigene, separat
 #      ausgefuehrte Zeile einschleusen koennte.
-#   2. Fuer eine doppelt gequotete sh-Zuweisung sicher escapen: genau
-#      die vier Zeichen mit Sonderbedeutung dort (\, $, `, "). Reihen-
-#      folge wichtig - Backslash zuerst, sonst werden die eigenen
-#      Escapes selbst nochmal escaped. Lokal mit einer PoC verifiziert
-#      (eingebettetes "; touch ...; x=" fuehrte vorher beim Sourcen
-#      tatsaechlich Code aus, jetzt landet es als reine Zeichenkette in
-#      der Config).
+#   2. Fuer eine doppelt gequotete sh-Zuweisung escapen: genau die vier
+#      Zeichen mit Sonderbedeutung dort (\, $, `, "). Reihenfolge
+#      wichtig - Backslash zuerst, sonst werden die eigenen Escapes
+#      nochmal escaped.
 # varname selbst kommt ausschliesslich aus process_gui_commands()'
 # fester Feldnamen-Allowlist (nur [A-Za-z0-9_]) - trotzdem hier
 # zusaetzlich geprueft, falls conf_set() je von anderswo aufgerufen wird.

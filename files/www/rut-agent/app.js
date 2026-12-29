@@ -7,8 +7,8 @@
 
 // Absoluter Pfad, nicht relativ zu /rut-agent/ - das CGI-Skript liegt
 // unter der Server-Wurzel in /cgi-bin/, wie bei uhttpd/OpenWrt ueblich
-// (gefunden im Browser-Test: ein relativer Pfad loeste faelschlich zu
-// /rut-agent/cgi-bin/... auf und lief in ein 404).
+// (ein relativer Pfad wuerde zu /rut-agent/cgi-bin/... aufgeloest und in
+// ein 404 laufen).
 const API = "/cgi-bin/rut-agent-api";
 const SID_KEY = "rut-agent-sid";
 const SID_EXPIRES_KEY = "rut-agent-sid-expires-at";
@@ -45,24 +45,16 @@ function getSidExpiresAt() {
 // sessionStorage statt localStorage: die ubus-Session (sid) ist an eine
 // echte RUT-Anmeldung gebunden und laeuft nach ~30min ab (siehe
 // ubus_login() timeout in common.sh) - sie soll nicht unbegrenzt im
-// Browser liegen bleiben wie das fruehere statische GUI_TOKEN.
+// Browser liegen bleiben.
 //
-// sid geht per POST-Body, NICHT mehr als GET-Query-String-Parameter -
-// vorher landete die Sitzungs-ID bei jedem Status-Poll (alle 5s) in der
-// URL, damit potenziell im Browser-Verlauf/DevTools/Erweiterungen
-// sichtbar. Ein per-Request-Header
-// waere die naheliegendere Loesung gewesen - live am Geraet aber
-// widerlegt: diese uhttpd-Instanz reicht CGI-Skripten NUR eine feste
-// Handvoll Standard-Header durch (Accept/Host/User-Agent/Cookie/
-// Content-*), keine beliebigen Custom-Header wie X-Agent-Session (per
-// Diagnose-CGI-Skript mit 'env | grep HTTP_' bestaetigt - der
-// entsprechende HTTP_X_AGENT_SESSION-Code in rut-agent-api war
-// faktisch totes Backend-Coder, kam nie an). POST-Body kommt dagegen
-// nachweislich an (rut-agent-api's params="${QUERY_STRING}&${post_body}"
-// fasst beides ohnehin schon zusammen) - apiGet() nutzt daher trotz des
-// Namens intern denselben POST-Mechanismus wie apiPost() (der Name
-// bleibt fuer die Lesbarkeit an den Call-Sites: liest nur Daten,
-// aendert nichts serverseitig).
+// sid geht per POST-Body, nicht als Query-String-Parameter, damit sie
+// nicht in Browser-Verlauf/DevTools/Erweiterungen sichtbar wird. Ein
+// eigener HTTP-Header geht nicht: diese uhttpd-Instanz reicht
+// CGI-Skripten nur eine feste Handvoll Standard-Header durch
+// (Accept/Host/User-Agent/Cookie/Content-*). apiGet() nutzt daher trotz
+// des Namens denselben POST-Mechanismus wie apiPost() (der Name bleibt
+// fuer die Lesbarkeit an den Call-Sites: liest nur Daten, aendert nichts
+// serverseitig).
 async function apiGet(action, extra = {}) {
   return apiPost(action, extra);
 }
@@ -100,11 +92,8 @@ function setStatusText(id, value, good) {
 // RSSI-Schwellwerte (dBm, cellular) - gaengige 5-Stufen-Skala (analog zu
 // der, die z.B. viele Netzwerk-Tools/Router-Hersteller fuer RSSI
 // verwenden): >= -70 exzellent, -70..-80 gut, -80..-90 brauchbar,
-// -90..-100 schlecht/instabil, < -100 praktisch kein Signal. Live an
-// diesem Fahrzeug beobachtete Werte lagen bei -68..-74 (excellent/good-
-// Grenzbereich) - mit nur 3 Stufen (vorherige Version) landete das immer
-// pauschal in "ok" und zeigte keine Bewegung. "level" wird auch fuer die
-// dBm->Prozent-Skalierung der Sparkline verwendet.
+// -90..-100 schlecht/instabil, < -100 praktisch kein Signal. Fuenf Stufen,
+// weil bei dreien die ueblichen Werte um -70 dBm keine Bewegung zeigen.
 function signalLevel(dbm) {
   if (dbm == null) return null;
   if (dbm >= -70) return "excellent";
@@ -444,10 +433,8 @@ function renderWireguard(status) {
   setStatusText("wg-status", status.connected ? "Verbunden" : "Getrennt", status.connected);
   setText("wg-peercount", status.peer_count);
   setText("wg-rxtx", status.transfer_rx != null ? `↓ ${formatBytes(status.transfer_rx)} / ↑ ${formatBytes(status.transfer_tx)}` : null);
-  // Endpoint/Handshake stehen nur noch pro Peer unten in der Liste (nicht
-  // mehr hier oben dupliziert) - bei mehreren Peers war das Top-Level-Feld
-  // ohnehin nur der "erste" Peer (primary_line im Daemon), also potenziell
-  // irrefuehrend; bei nur einem Peer schlicht redundant.
+  // Endpoint/Handshake stehen nur pro Peer unten in der Liste: ein
+  // Top-Level-Wert beschriebe nur den ersten Peer und waere irrefuehrend.
 
   const list = document.getElementById("wg-peers");
   list.innerHTML = "";
@@ -464,10 +451,9 @@ function renderWireguard(status) {
     // (wg_connected_since.py), der sich das selbst seit dem ersten
     // "connected" fuer diesen Peer merkt (siehe dort). Dauer relativ zu
     // router_time (Router-Uhrzeit), nicht zur Browser-Uhrzeit.
-    // Zusaetzlich weiterhin "letzter Handshake" (Keepalive-Frische, alle
-    // ~25s/keepalive-Intervall) - eigene Information, keine Redundanz zur
-    // Verbindungsdauer, war vorher fälschlich beim Entfernen des oberen
-    // Feldes mit rausgeflogen.
+    // Zusaetzlich "letzter Handshake" (Keepalive-Frische, alle
+    // ~25s/keepalive-Intervall) - eigene Information neben der
+    // Verbindungsdauer.
     const hsAgo = peer.seconds_since_handshake != null ? `letzter Handshake vor ${formatDuration(peer.seconds_since_handshake)}` : null;
     let sub = "Nie verbunden";
     if (peer.connected && peer.connected_since_ts != null) {
@@ -571,11 +557,10 @@ function renderGps(gps) {
   mapLink.classList.remove("hidden");
 }
 
-// Sparkline-Verlauf fuer die 5 Auslastungs-Balken kommt jetzt aus
+// Sparkline-Verlauf fuer die 5 Auslastungs-Balken kommt aus
 // service/router/resources_history (vom Daemon als Ringpuffer gepflegt,
-// siehe resources_status.py) statt aus einem im Browser gesammelten
-// Array - laeuft also mit dem Daemon durch und zeigt beim Oeffnen des
-// GUI sofort den bisherigen Verlauf, auch wenn vorher kein Tab offen war.
+// siehe resources_status.py) - er laeuft also mit dem Daemon durch und
+// ist beim Oeffnen des GUI sofort da, auch ohne vorher offenen Tab.
 function renderSparklineFromHistory(key, hist, valueFn) {
   const svg = document.getElementById(`res-${key}-spark`);
   const poly = svg && svg.querySelector("polyline");
@@ -767,17 +752,13 @@ function renderMultiwan(multiwan) {
   }).join("");
 }
 
-// Gebuendelte, chronologische Ereignis-Liste - fuehrt den neuen
-// gemeinsamen Ringpuffer service/router/events_log (siehe log_event()
-// in common.sh: signal/gps/resources/wireguard) mit den schon
-// bestehenden, separaten History-Topics zusammen
-// (multiwan_history/wifi_clients_history/reboot_history), damit man
-// nicht mehr jede Karte einzeln nach Ereignissen absuchen muss. quota
+// Gebuendelte, chronologische Ereignis-Liste - fuehrt den gemeinsamen
+// Ringpuffer service/router/events_log (siehe log_event() in common.sh:
+// signal/gps/resources/wireguard) mit den separaten History-Topics
+// zusammen (multiwan_history/wifi_clients_history/reboot_history). quota
 // bewusst nicht dabei - quota_alert wird anders als die anderen
-// *_alert-Topics bei JEDEM Poll published (siehe common.sh), waere
-// hier also Rauschen statt eines echten Ereignisses. reboot_history
-// hatte bisher ueberhaupt keine GUI-Anzeige - taucht jetzt hier zum
-// ersten Mal sichtbar auf.
+// *_alert-Topics bei JEDEM Poll published (siehe common.sh) und waere
+// Rauschen statt eines Ereignisses.
 const EVENT_CATEGORY_LABEL = {
   signal: "Signal", gps: "GPS", resources: "Auslastung", wireguard: "WireGuard",
   multiwan: "Multi-WAN", wifi: "WLAN-Client", reboot: "Neustart",
@@ -1072,12 +1053,10 @@ document.getElementById("btn-logs-refresh").addEventListener("click", loadLogs);
 
 // Config-Export (action=config_export, siehe rut-agent-api's
 // do_config_export()) - per fetch()+Blob (POST, sid im Body wie bei
-// apiPost) statt einer echten Browser-Navigation (window.open), die
-// sid vorher im Query-String gebraucht haette (siehe
-// sonst waere sie im Browser-Verlauf sichtbar. Content-Disposition liefert
-// der Server zwar weiterhin mit,
-// die greift aber nur bei einer echten Navigation - der Dateiname wird
-// hier deshalb selbst gesetzt.
+// apiPost) statt Browser-Navigation (window.open), bei der die sid im
+// Query-String und damit im Browser-Verlauf stuende. Das
+// Content-Disposition des Servers greift nur bei einer Navigation, daher
+// wird der Dateiname hier selbst gesetzt.
 document.getElementById("btn-config-export").addEventListener("click", async () => {
   const usp = new URLSearchParams({ action: "config_export", sid: getSid() });
   const res = await fetch(API, {

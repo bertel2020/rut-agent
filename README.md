@@ -111,7 +111,7 @@ Alle Bilder zeigen Beispieldaten.
 | Zum Paketbau | macOS oder Linux |
 | Broker | beliebiger MQTT-Broker im Netz; für das GUI allein nicht nötig |
 
-Andere Modelle und Firmware-Stände sind ungetestet. `probe.sh` prüft auf dem Router, rein lesend, ob die erwarteten Schnittstellen vorhanden sind.
+Andere Modelle und Firmware-Stände sind ungetestet. `probe.sh` prüft auf dem Router, ob die erwarteten Schnittstellen vorhanden sind, ohne Einstellungen zu ändern.
 
 ## Schnellstart
 

@@ -7,7 +7,7 @@
 # uhttpd-Instanz an und startet einen Dienst. Auf anderem Geraet oder
 # anderer Firmware zuerst probe.sh laufen lassen.
 #
-# ZIELPFADE (live gepruefte Mount-Tabelle, siehe docs/technik.md): auf diesem Geraet ist NUR /etc und /usr/local beschreibbar
+# ZIELPFADE (siehe docs/technik.md): auf diesem Geraet ist NUR /etc und /usr/local beschreibbar
 # (overlay-gemountet) - / und damit auch /usr/bin, /usr/lib, /www sind
 # read-only squashfs. Der Daemon + common.sh + die MQTT-Skripte landen
 # daher unter /usr/local/usr/..., die GUI unter /usr/local/www/... mit
@@ -16,10 +16,10 @@
 # nutzt) - /www selbst ist nicht beschreibbar, kann also nicht als
 # Docroot fuer eigene Dateien dienen.
 #
-# Braucht KEIN opkg-Paket mehr fuer MQTT: 'mosquitto-client' ist auf
-# diesem Geraet (RUTX_R_00.07.25.2) in keinem aktiven Feed verfuegbar
-# (live geprueft) - stattdessen mqtt_pub.py/mqtt_sub.py fuer das schon
-# vorinstallierte Python3. Siehe docs/technik.md "opkg-Feed".
+# Braucht kein opkg-Paket fuer MQTT: 'mosquitto-client' ist auf diesem
+# Geraet (RUTX_R_00.07.25.2) in keinem aktiven Feed verfuegbar -
+# stattdessen mqtt_pub.py/mqtt_sub.py fuer das vorinstallierte Python3.
+# Siehe docs/technik.md "MQTT ohne mosquitto-client".
 set -e
 
 ROUTER_HOST="${ROUTER_HOST:-192.168.1.1}"
@@ -81,27 +81,20 @@ ssh "$DEST" "
 	fi
 "
 
-# HTTPS zusaetzlich zu HTTP (ersetzt es NICHT - siehe docs/technik.md 'GUI'),
-# damit der RutOS-Login nicht im Klartext ueber WLAN/LAN geht. Kein
-# eigenes Zertifikat generiert, sondern dasselbe wiederverwendet, das
-# Teltonikas eigene Weboberflaeche unter https://<router-ip>/ nutzt
-# (/etc/certificates/uhttpd.crt/.key, live per 'uci show uhttpd' + 'getfacl'
-# gefunden - von UID 575 'uhttpd' lesbar, derselbe User, unter dem auch
-# unsere Instanz laeuft). Eigener Block AUSSERHALB des if/else oben,
-# damit ein bereits vorhandenes uhttpd.rut_agent (z.B. von einer
-# frueheren Installation) die Option beim naechsten install.sh-Lauf auch
-# nachtraeglich bekommt. Browser warnen beim ersten Aufruf ueber
-# https://...:${GUI_PORT_HTTPS}/ wegen der selbstsignierten CA - das ist
-# erwartet, exakt dieselbe Warnung wie bei Teltonikas eigenem
-# https://<router-ip>/ (keine eigene, schwaechere CA).
+# HTTPS zusaetzlich zu HTTP (ersetzt es NICHT), damit der RutOS-Login
+# nicht im Klartext ueber WLAN/LAN gehen muss. Verwendet das Zertifikat
+# von Teltonikas eigener Weboberflaeche
+# (/etc/certificates/uhttpd.crt/.key, fuer UID 575 'uhttpd' lesbar, unter
+# dem auch unsere Instanz laeuft). Eigener Block AUSSERHALB des if/else
+# oben, damit ein bereits vorhandenes uhttpd.rut_agent die Option beim
+# naechsten install.sh-Lauf nachtraeglich bekommt. Die Browser-Warnung bei
+# https://...:${GUI_PORT_HTTPS}/ ist erwartet (selbstsigniert, wie bei
+# https://<router-ip>/).
 #
-# UNSICHER/live gefunden: 'listen_https'/'cert'/'key' allein reichen
-# NICHT - /etc/init.d/uhttpd's start_instance() liest 'cert'/'key'/
-# 'listen_https' nur innerhalb eines "enable_https=1"-Blocks, sonst
-# bleiben sie komplett ignoriert (kein Fehler, einfach stillschweigend
-# kein -s-Flag in der uhttpd-Kommandozeile). Erst live per 'ps'/'netstat'
-# entdeckt, als https trotz augenscheinlich korrektem uci-Stand nicht
-# erreichbar war.
+# 'listen_https'/'cert'/'key' allein reichen NICHT:
+# /etc/init.d/uhttpd's start_instance() liest sie nur bei "enable_https=1",
+# sonst werden sie stillschweigend ignoriert (kein -s-Flag in der
+# uhttpd-Kommandozeile).
 echo "--> HTTPS zusaetzlich zu HTTP aktivieren (Port ${GUI_PORT_HTTPS}, Teltonikas eigenes Zertifikat) ..."
 ssh "$DEST" "
 	CERT=/etc/certificates/uhttpd.crt

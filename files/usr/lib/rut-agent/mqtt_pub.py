@@ -1,12 +1,10 @@
 #!/usr/local/usr/bin/python3
 # mqtt_pub.py - minimaler MQTT-3.1.1-Publisher (QoS 0), reine Standard-
-# bibliothek. Ersatz fuer 'mosquitto_pub': auf diesem RUTX50 (Firmware
-# RUTX_R_00.07.25.2) ist das Paket 'mosquitto-client' in KEINEM der
-# aktiven opkg-Feeds ('tlt_packages'/'3rd_party_packages') verfuegbar -
-# live geprueft, siehe docs/technik.md Abschnitt "opkg-Feed".
-# Python3 (3.12) samt socket/ssl/select ist dagegen bereits vorinstalliert
-# (/usr/local/usr/bin/python3) - deshalb dieser Weg statt eines weiteren
-# opkg-Installationsversuchs.
+# bibliothek. Ersatz fuer 'mosquitto_pub': auf dem RUTX50
+# (RUTX_R_00.07.25.2) ist das Paket 'mosquitto-client' in keinem aktiven
+# opkg-Feed verfuegbar (siehe docs/technik.md, "MQTT ohne
+# mosquitto-client"), Python3 (3.12) samt socket/ssl/select dagegen
+# vorinstalliert (/usr/local/usr/bin/python3).
 #
 # Deckt nur ab, was common.sh's mqtt_pub() tatsaechlich braucht: -h -p
 # -u -P -t -m -r. Kein QoS1/2, kein TLS, keine externen Abhaengigkeiten

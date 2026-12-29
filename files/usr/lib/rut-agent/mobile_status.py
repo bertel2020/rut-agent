@@ -7,9 +7,8 @@
 # genug auslesen, daher hier Python3 (schon vorinstalliert, siehe
 # common.sh/mqtt_pub.py) statt weiterer sed-Kaskaden.
 #
-# Live am RUTX50 gefunden (2026-09-20): dieselbe Quelle, die auch RutOS'
-# eigene Seite "Network > Mobile > Connection Status" anzeigt. Das
-# ubus-Objekt heisst 'gsm.modem0' (ein physisches Modem mit zwei
+# Dieselbe Quelle wie RutOS' Seite "Network > Mobile > Connection Status".
+# Das ubus-Objekt heisst 'gsm.modem0' (ein physisches Modem mit zwei
 # SIM-Slots ueber sim_switch, nicht zwei ubus-Objekte) - hier trotzdem
 # per 'ubus list' ermittelt statt hartkodiert, falls ein anderes
 # Geraetemodell mehrere physische Modems hat.

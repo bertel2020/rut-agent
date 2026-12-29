@@ -2,11 +2,10 @@
 # mqtt_pubd.py - dauerhafter MQTT-Publisher fuer rut-agent (QoS 0, reine
 # Standardbibliothek, gleiche Paket-Bausteine wie mqtt_pub.py).
 #
-# Warum: mqtt_pub() in common.sh startete fuer JEDE Nachricht einen neuen
-# mqtt_pub.py-Prozess (Python-Start + TCP-Verbindung + CONNECT/DISCONNECT).
-# Pro 30-s-Takt sind das rund 25 Nachrichten, also ~50 Verbindungen pro
-# Minute zum Broker - das fuellt dessen Log binnen Minuten, und jede
-# Nachricht kostete auf dem Router einen Python-Start.
+# Warum: ein eigener mqtt_pub.py-Prozess pro Nachricht kostet jedes Mal
+# Python-Start und TCP-Verbindung samt CONNECT/DISCONNECT. Bei rund 25
+# Nachrichten pro 30-s-Takt sind das ~50 Verbindungen pro Minute, die auch
+# das Broker-Log fluten.
 #
 # Wie: mqtt_pub() legt jede Nachricht als Datei in einer Warteschlange ab
 # (SPOOL_DIR, nur root, 0700: keine fremd beschreibbaren Ablagen). Dieser Dienst haelt EINE Verbindung offen,
@@ -14,7 +13,7 @@
 # (mtime in ns) und published jede Datei, erst danach wird sie geloescht.
 # Bricht die Verbindung ab, bleibt die Datei liegen und geht nach dem
 # Wiederverbinden raus. Laeuft der Dienst nicht, faellt mqtt_pub() selbst
-# auf den alten Einzelversand mit mqtt_pub.py zurueck.
+# auf den Einzelversand mit mqtt_pub.py zurueck.
 #
 # Dateiformat: erste Zeile "<retain 0|1> <topic>", danach die Nutzlast
 # unveraendert (beliebige Bytes, auch Zeilenumbrueche).

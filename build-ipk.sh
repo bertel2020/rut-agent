@@ -2,7 +2,7 @@
 # build-ipk.sh - baut rut-agent_<version>_all.ipk aus files/ + ipk/.
 #
 # Muss auf einem Rechner mit 'ar' laufen, NICHT auf dem Router selbst -
-# live geprueft: 'ar' fehlt dort (nur tar/gzip/opkg vorhanden). macOS/
+# dort fehlt 'ar' (nur tar/gzip/opkg vorhanden). macOS/
 # Linux mit den ueblichen Bordmitteln (ar, tar, gzip) reicht.
 #
 # Architecture "all": das Paket enthaelt ausschliesslich Shell-/Python3-
@@ -10,17 +10,15 @@
 # Ziel-CPU-Architektur noetig.
 #
 # Zielpfade: files/etc/... landet dank Teltonikas opkg-Aufbau WIRKLICH
-# unter /etc/... (live per Test-Paket bestaetigt, siehe docs/technik.md
-# "IPK-Paket"), files/usr/... und files/www/... landen unter
-# /usr/local/usr/... bzw. /usr/local/www/... (opkg.conf: "dest root
-# /usr/local") - exakt dieselben Pfade, die install.sh bisher manuell
-# benutzt hat.
+# unter /etc/... (siehe docs/technik.md "Paket bauen"), files/usr/... und
+# files/www/... unter /usr/local/usr/... bzw. /usr/local/www/...
+# (opkg.conf: "dest root /usr/local") - dieselben Pfade wie bei
+# install.sh.
 set -e
 
 # Verhindert macOS' AppleDouble-Sidecar-Dateien (._foo) in den tar-Archiven -
-# live als Bug gefunden: ohne das landeten ._foo-Muellddateien fuer jede
-# einzelne Datei/jedes Verzeichnis mit im .ipk und wurden von opkg brav
-# mitinstalliert.
+# ohne das landen ._foo-Muelldateien fuer jede Datei/jedes Verzeichnis
+# mit im .ipk und werden von opkg mitinstalliert.
 COPYFILE_DISABLE=1
 export COPYFILE_DISABLE
 
@@ -84,9 +82,9 @@ fi
 echo "2.0" > "$BUILD/debian-binary"
 
 rm -f "$OUT"
-# "S": keine Symboltabelle. Das ar neuerer macOS-Versionen (2026-11-18,
-# Darwin 27) legt sonst nur "__.SYMDEF" an und verwirft die Mitglieder -
-# das Paket war dann 96 Bytes gross und leer. GNU-ar versteht "S" ebenso.
+# "S": keine Symboltabelle. Das ar neuerer macOS-Versionen (Darwin 27)
+# legt sonst nur "__.SYMDEF" an und verwirft die Mitglieder - das Paket
+# waere leer. GNU-ar versteht "S" ebenso.
 ( cd "$BUILD" && ar rcS "$OUT" debian-binary control.tar.gz data.tar.gz )
 
 echo "--> Fertig: $OUT"
