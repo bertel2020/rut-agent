@@ -1,0 +1,64 @@
+name: IPK
+
+# Tag v<Version> pushen -> .ipk bauen und als GitHub-Release veroeffentlichen.
+# Manueller Start (Actions > IPK > Run workflow) -> nur bauen, .ipk als Artefakt.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    # macOS wie beim lokalen Bauen: das GNU-ar unter Linux schreibt ein
+    # leicht anderes Archivformat, das nicht am Router getestet ist.
+    runs-on: macos-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Tag gegen VERSION pruefen
+        if: github.ref_type == 'tag'
+        run: |
+          version="$(cat files/usr/lib/rut-agent/VERSION)"
+          if [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME passt nicht zu VERSION $version"
+            exit 1
+          fi
+
+      - name: Paket bauen
+        run: ./build-ipk.sh
+
+      - name: Paketinhalt pruefen
+        run: |
+          ipk="$(ls rut-agent_*_all.ipk)"
+          ar t "$ipk"
+          expected="$(git ls-files files | wc -l | tr -d ' ')"
+          actual="$(ar p "$ipk" data.tar.gz | tar tzf - | grep -vc '/$')"
+          echo "Dateien im Paket: $actual, im Repo: $expected"
+          test "$actual" -eq "$expected"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: rut-agent-ipk
+          path: rut-agent_*_all.ipk
+          if-no-files-found: error
+
+      - name: Release anlegen
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          section() { awk -v v="## $version" '$0 == v {f=1; next} /^## / {f=0} f' "$1"; }
+          {
+            section CHANGELOG.md
+            printf '\n---\n\n<details><summary>English</summary>\n\n'
+            section CHANGELOG.en.md
+            printf '\n</details>\n\n---\n\n**Installation**\n\n```bash\nscp rut-agent_%s_all.ipk root@192.168.1.1:/tmp/\nssh root@192.168.1.1 opkg install /tmp/rut-agent_%s_all.ipk\n```\n' "$version" "$version"
+          } > notes.md
+          gh release create "$GITHUB_REF_NAME" rut-agent_*_all.ipk \
+            --verify-tag --title "RUT-Agent $version" --notes-file notes.md
