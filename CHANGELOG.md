@@ -1,5 +1,7 @@
 # Änderungsverlauf
 
+[English](CHANGELOG.en.md)
+
 ## 1.1.0
 
 - **Erste öffentliche Version**

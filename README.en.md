@@ -1,4 +1,8 @@
-# RUT-Agent
+<p align="center">
+  <img src="files/www/rut-agent/logo.svg" alt="RUT-Agent Logo" width="128" height="128">
+</p>
+
+<h1 align="center">RUT-Agent</h1>
 
 [Deutsch](README.md)
 
@@ -85,6 +89,10 @@ ssh root@192.168.1.1 opkg remove rut-agent
 ```
 
 After a script install: `./uninstall.sh` (`--purge` also removes the config).
+
+## More
+
+- [Changelog](CHANGELOG.en.md)
 
 ## Support
 

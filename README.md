@@ -1,4 +1,8 @@
-# RUT-Agent
+<p align="center">
+  <img src="files/www/rut-agent/logo.svg" alt="RUT-Agent Logo" width="128" height="128">
+</p>
+
+<h1 align="center">RUT-Agent</h1>
 
 [English](README.en.md)
 
