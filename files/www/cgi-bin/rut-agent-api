@@ -212,12 +212,22 @@ do_config() {
 	fi
 }
 
+CONFIG_FIELDS="mqtt_enabled:MQTT_ENABLED mqtt_host:MQTT_HOST mqtt_port:MQTT_PORT mqtt_user:MQTT_USER
+	mac_iface:MAC_IFACE poll_interval_system:POLL_INTERVAL_SYSTEM
+	poll_interval_datausage:POLL_INTERVAL_DATAUSAGE wg_enabled:WG_ENABLED
+	wg_interval:WG_INTERVAL handshake_timeout:HANDSHAKE_TIMEOUT"
+
 do_save_config() {
 	changed=0
-	for map in mqtt_enabled:MQTT_ENABLED mqtt_host:MQTT_HOST mqtt_port:MQTT_PORT mqtt_user:MQTT_USER \
-		mac_iface:MAC_IFACE poll_interval_system:POLL_INTERVAL_SYSTEM \
-		poll_interval_datausage:POLL_INTERVAL_DATAUSAGE wg_enabled:WG_ENABLED \
-		wg_interval:WG_INTERVAL handshake_timeout:HANDSHAKE_TIMEOUT; do
+	# Erst alles pruefen, dann speichern - kein halb uebernommenes Formular.
+	for map in $CONFIG_FIELDS; do
+		val="$(qs_get "${map%%:*}" "$params" 2>/dev/null)" || continue
+		if ! conf_value_ok "${map#*:}" "$val"; then
+			json_error 400 "Nicht gespeichert: ungueltiger Wert fuer ${map%%:*} (Port 1-65535, Intervalle 5-86400 Sekunden, ganze Zahlen)."
+			return
+		fi
+	done
+	for map in $CONFIG_FIELDS; do
 		pname="${map%%:*}"
 		vname="${map#*:}"
 		val="$(qs_get "$pname" "$params" 2>/dev/null)" || continue
@@ -325,7 +335,21 @@ do_webui_sso() {
 	json_response '{"ok":true}'
 }
 
+# Abmelden: ubus-Session beenden und das per SSO gesetzte "token"-Cookie der
+# RutOS-Oberflaeche loeschen.
+do_logout() {
+	case "$sid" in '' | *[!A-Za-z0-9]*) json_error 400 "ungueltige Sitzung"; return ;; esac
+	printf 'Set-Cookie: token=; Path=/; Max-Age=0; SameSite=Strict; HttpOnly\n'
+	if ubus call session destroy "{\"ubus_rpc_session\":\"$sid\"}" >/dev/null 2>&1; then
+		json_response '{"ok":true}'
+	else
+		json_response '{"ok":false}'
+		logger -t rut-agent "Abmelden: ubus session destroy fehlgeschlagen"
+	fi
+}
+
 case "$action" in
+logout) do_logout ;;
 webui_sso) do_webui_sso ;;
 status) do_status ;;
 config) do_config ;;

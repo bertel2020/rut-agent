@@ -85,7 +85,9 @@ def read_remaining_length(sock):
 
 
 def parse_args(argv):
-    host, port, user, password, topic, payload, retain = "127.0.0.1", 1883, None, None, None, "", False
+    host, port, topic, payload, retain = "127.0.0.1", 1883, None, "", False
+    user = os.environ.get("RUT_MQTT_USER") or None
+    password = os.environ.get("RUT_MQTT_PASS") or None
     i = 0
     while i < len(argv):
         a = argv[i]

@@ -2,13 +2,19 @@
 # probe.sh - EIN LESENDER Check, ausgefuehrt AUF dem RUTX50 (per SSH).
 # Sammelt die Fakten, die rut-agent.sh (noch) nicht sicher
 # annehmen kann - sinnvoll vor der ersten Installation auf einem anderen
-# Geraet oder einer anderen Firmware. Aendert nichts am Router, nur
-# Lesebefehle.
+# Geraet oder einer anderen Firmware. Aendert keine Einstellungen; nur der
+# Schreibtest legt kurz leere Testdateien an und loescht sie wieder.
 #
 # Nutzung: per scp auf den Router kopieren und dort ausfuehren, oder den
-# Inhalt direkt in eine SSH-Sitzung einfuegen. Die Ausgabe enthaelt
-# MAC-Adressen, Seriennummern und WLAN-Einstellungen: vor dem Teilen
-# (z.B. in einem Issue) schwaerzen.
+# Inhalt direkt in eine SSH-Sitzung einfuegen. Schluessel, Passwoerter und
+# PINs werden als *** ausgegeben. Die Ausgabe enthaelt trotzdem MAC-Adressen,
+# Seriennummern, IMEI, IP-Adressen und WLAN-Namen: vor dem Teilen (z.B. in
+# einem Issue) durchsehen und schwaerzen.
+
+# Werte geheimer uci-Optionen ersetzen.
+redact() {
+	awk -F= 'tolower($1) ~ /\.[^.]*(key|psk|passw|pass|secret|token|pin|private|user|auth|cert)[^.]*$/ { print $1 "=***"; next } { print }'
+}
 
 echo "===== Firmware/Version ====="
 cat /etc/version 2>&1
@@ -31,11 +37,11 @@ gsmctl -qcoagtz 2>&1
 
 echo
 echo "===== uci simcard ====="
-uci show simcard 2>&1
+uci show simcard 2>&1 | redact
 
 echo
 echo "===== uci network (mob*-Interfaces) ====="
-uci show network 2>&1 | grep -i mob
+uci show network 2>&1 | grep -i mob | redact
 
 echo
 echo "===== ubus network.interface.mob1s1a1 / mob1s2a1 status ====="
@@ -46,7 +52,7 @@ done
 
 echo
 echo "===== uci wireless (fuer radio_band()-Bandererkennung 2.4/5GHz) ====="
-uci show wireless 2>&1
+uci show wireless 2>&1 | redact
 
 echo
 echo "===== sim_switch Binary ====="
@@ -77,12 +83,14 @@ df -h 2>&1
 
 echo
 echo "===== WireGuard (nativer MQTT-Status?) ====="
-wg show all dump 2>&1
-uci show wireguard 2>&1 | head -20
+# Felder wie im Dump, ohne privaten Schluessel (Interface-Zeile) und
+# Preshared Key (Peer-Zeile).
+wg show all dump 2>&1 | awk -F'\t' -v OFS='\t' 'NF==5 { $2="***" } NF>=9 { $3="***" } { print }'
+uci show wireguard 2>&1 | head -20 | redact
 
 echo
 echo "===== Data to Server (native MQTT-Publisher, falls schon konfiguriert) ====="
-uci show data_sender 2>&1
+uci show data_sender 2>&1 | redact
 
 echo
 echo "===== Beschreibbare Pfade (WICHTIG fuer install.sh's Zielverzeichnisse) ====="
@@ -102,7 +110,7 @@ echo " /usr/local/usr/... bzw. /usr/local/www/..., NICHT /usr/bin oder /www.)"
 
 echo
 echo "===== uhttpd / cgi-bin (fuer das GUI auf einer eigenen Instanz noetig) ====="
-uci show uhttpd 2>&1
+uci show uhttpd 2>&1 | redact
 ls -la /www/cgi-bin 2>&1
 echo "(Teltonikas eigene uhttpd.main hat cgi_prefix='/cgi-bin' unter /www -"
 echo " install.sh legt dafuer eine EIGENE Instanz an, siehe docs/technik.md,"

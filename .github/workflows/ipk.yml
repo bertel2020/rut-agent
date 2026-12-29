@@ -40,6 +40,10 @@ jobs:
           actual="$(ar p "$ipk" data.tar.gz | tar tzf - | grep -vc '/$')"
           echo "Dateien im Paket: $actual, im Repo: $expected"
           test "$actual" -eq "$expected"
+          for part in control data; do
+            foreign="$(ar p "$ipk" "$part.tar.gz" | tar --numeric-owner -tvzf - | grep -Evc ' 0 +0 |0/0' || true)"
+            test "$foreign" -eq 0
+          done
 
       - uses: actions/upload-artifact@v7
         with:

@@ -103,7 +103,9 @@ def read_remaining_length(sock):
 
 
 def parse_args(argv):
-    host, port, user, password, topic = "127.0.0.1", 1883, None, None, None
+    host, port, topic = "127.0.0.1", 1883, None
+    user = os.environ.get("RUT_MQTT_USER") or None
+    password = os.environ.get("RUT_MQTT_PASS") or None
     will_topic, will_message, will_retain = None, None, False
     i = 0
     while i < len(argv):
@@ -137,8 +139,17 @@ def main():
         sys.stderr.write("mqtt_sub.py: -t TOPIC fehlt\n")
         sys.exit(1)
 
+    try:
+        listen(host, port, user, password, topic, will_topic, will_message, will_retain)
+    except (ConnectionError, OSError) as exc:
+        sys.stderr.write("mqtt_sub.py: Verbindung verloren: %s\n" % exc)
+        sys.exit(1)
+
+
+def listen(host, port, user, password, topic, will_topic, will_message, will_retain):
+    # Das Timeout bleibt gesetzt: auch CONNACK und halbe Pakete duerfen
+    # nicht ewig haengen.
     sock = socket.create_connection((host, port), timeout=10)
-    sock.settimeout(None)
     client_id = "rut-agent-sub-%d" % os.getpid()
     sock.sendall(build_connect(client_id, user, password,
                                 will_topic=will_topic, will_message=will_message, will_retain=will_retain))
@@ -152,34 +163,44 @@ def main():
 
     sock.sendall(build_subscribe(topic))
 
-    last_ping = time.time()
-    try:
-        while True:
-            r, _, _ = select.select([sock], [], [], 5)
-            now = time.time()
-            if now - last_ping > KEEPALIVE_S / 2:
-                sock.sendall(build_pingreq())
-                last_ping = now
-            if not r:
+    last_ping = last_rx = time.monotonic()
+    while True:
+        r, _, _ = select.select([sock], [], [], 5)
+        now = time.monotonic()
+        if now - last_ping > KEEPALIVE_S / 2:
+            sock.sendall(build_pingreq())
+            last_ping = now
+        if not r:
+            # Jedes PINGREQ muss beantwortet werden - sonst ist die
+            # Verbindung tot, auch wenn TCP das noch nicht gemerkt hat.
+            if now - last_rx > KEEPALIVE_S * 1.5:
+                raise ConnectionError("keine Antwort vom Broker")
+            continue
+
+        ptype = recv_exact(sock, 1)[0]
+        length = read_remaining_length(sock)
+        body = recv_exact(sock, length) if length else b""
+        last_rx = time.monotonic()
+
+        if ptype == 0x90 and body[-1:] == b"\x80":  # SUBACK: abgelehnt
+            raise ConnectionError("Broker lehnt das Abo von %s ab (Rechte/ACL?)" % topic)
+
+        if (ptype & 0xF0) == 0x30:  # PUBLISH
+            topic_len = struct.unpack("!H", body[:2])[0]
+            pub_topic = body[2:2 + topic_len].decode("utf-8", "replace")
+            pub_payload = body[2 + topic_len:]
+            qos = (ptype >> 1) & 0x03
+            if qos > 0:
+                pub_payload = pub_payload[2:]  # Packet-Identifier ueberspringen (hier nicht erwartet, nur QoS0)
+            if ptype & 0x01:
+                # Retained: ein alter, beim Broker gespeicherter Befehl, den
+                # er nach jedem (Wieder-)Verbinden erneut liefert. Bei
+                # "reboot" waere das eine Neustart-Schleife.
+                sys.stderr.write("mqtt_sub.py: retained Befehl auf %s ignoriert\n" % pub_topic)
                 continue
-
-            ptype = recv_exact(sock, 1)[0]
-            length = read_remaining_length(sock)
-            body = recv_exact(sock, length) if length else b""
-
-            if (ptype & 0xF0) == 0x30:  # PUBLISH
-                topic_len = struct.unpack("!H", body[:2])[0]
-                pub_topic = body[2:2 + topic_len].decode("utf-8", "replace")
-                pub_payload = body[2 + topic_len:]
-                qos = (ptype >> 1) & 0x03
-                if qos > 0:
-                    pub_payload = pub_payload[2:]  # Packet-Identifier ueberspringen (hier nicht erwartet, nur QoS0)
-                text = pub_payload.decode("utf-8", "replace").replace("\n", " ").replace("\r", "")
-                sys.stdout.write("%s %s\n" % (pub_topic, text))
-                sys.stdout.flush()
-    except (ConnectionError, OSError) as exc:
-        sys.stderr.write("mqtt_sub.py: Verbindung verloren: %s\n" % exc)
-        sys.exit(1)
+            text = pub_payload.decode("utf-8", "replace").replace("\n", " ").replace("\r", "")
+            sys.stdout.write("%s %s\n" % (pub_topic, text))
+            sys.stdout.flush()
 
 
 if __name__ == "__main__":

@@ -35,7 +35,8 @@ from mqtt_pub import build_connect, build_publish, build_disconnect, recv_exact,
 
 CLIENT_ID = "rut-agent-pubd"
 KEEPALIVE_S = 60
-PING_EVERY_S = 25
+PING_EVERY_S = 15
+DEAD_AFTER_S = 40  # so lange ohne PINGRESP: Verbindung gilt als tot
 POLL_S = 0.3
 BACKOFF_MIN_S = 2
 BACKOFF_MAX_S = 30
@@ -51,7 +52,9 @@ def log(msg):
 
 
 def parse_args(argv):
-    opts = {"host": "127.0.0.1", "port": 1883, "user": None, "password": None,
+    opts = {"host": "127.0.0.1", "port": 1883,
+            "user": os.environ.get("RUT_MQTT_USER") or None,
+            "password": os.environ.get("RUT_MQTT_PASS") or None,
             "spool": None, "pidfile": None}
     i = 0
     while i < len(argv):
@@ -151,11 +154,14 @@ def connect(opts):
 
 def drain_incoming(sock):
     """Eingehende Pakete (nur PINGRESP erwartet) lesen und verwerfen.
-    Ein leeres recv() heisst: Broker hat die Verbindung geschlossen."""
+    Ein leeres recv() heisst: Broker hat die Verbindung geschlossen.
+    Gibt True zurueck, wenn etwas empfangen wurde."""
+    received = False
     while True:
         r, _, _ = select.select([sock], [], [], 0)
         if not r:
-            return
+            return received
+        received = True
         ptype = recv_exact(sock, 1)[0]
         length = read_remaining_length(sock)
         if length:
@@ -169,7 +175,7 @@ def run(opts):
     prepare_spool(spool)
     backoff = BACKOFF_MIN_S
     sock = None
-    last_tx = 0.0
+    last_ping = last_rx = 0.0
     parent = os.getppid()
     sent_since_log = 0
     last_stat_log = time.time()
@@ -186,7 +192,7 @@ def run(opts):
                 sock = connect(opts)
                 log("verbunden mit %s:%s" % (opts["host"], opts["port"]))
                 backoff = BACKOFF_MIN_S
-                last_tx = time.time()
+                last_ping = last_rx = time.monotonic()
             except (OSError, ConnectionError) as exc:
                 log("Verbindung fehlgeschlagen (%s), neuer Versuch in %ss" % (exc, backoff))
                 entries = list_spool(spool)
@@ -197,7 +203,10 @@ def run(opts):
                 continue
 
         try:
-            drain_incoming(sock)
+            if drain_incoming(sock):
+                last_rx = time.monotonic()
+            elif time.monotonic() - last_rx > DEAD_AFTER_S:
+                raise ConnectionError("keine Antwort vom Broker")
             for _, name, full in list_spool(spool):
                 try:
                     topic, payload, retain = read_message(full)
@@ -208,12 +217,13 @@ def run(opts):
                     os.unlink(full)
                     continue
                 sock.sendall(build_publish(topic, payload, retain))
-                last_tx = time.time()
                 os.unlink(full)
                 sent_since_log += 1
-            if time.time() - last_tx >= PING_EVERY_S:
+            # Auch bei laufendem Versand pingen: nur die Antwort zeigt,
+            # dass am anderen Ende noch jemand liest.
+            if time.monotonic() - last_ping >= PING_EVERY_S:
                 sock.sendall(bytes([0xC0, 0x00]))  # PINGREQ
-                last_tx = time.time()
+                last_ping = time.monotonic()
         except (OSError, ConnectionError) as exc:
             log("Verbindung verloren (%s)" % exc)
             try:

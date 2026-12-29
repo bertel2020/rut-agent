@@ -17,7 +17,10 @@ CONF=/etc/rut-agent.conf
 start_service() {
 	procd_open_instance
 	procd_set_param command "$PROG" "$CONF"
-	procd_set_param respawn 3600 5 5
+	# Aufgeben nur bei 5 Abbruechen, die jeweils binnen 60s nach dem Start
+	# kommen. Der GUI-Neustart ist fuer procd auch ein Abbruch - mit der
+	# frueheren Schwelle von 1h war der Dienst nach ein paar Neustarts aus.
+	procd_set_param respawn 60 5 5
 	procd_set_param stdout 1
 	procd_set_param stderr 1
 	procd_close_instance

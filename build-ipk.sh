@@ -69,8 +69,18 @@ cp "$DIR/ipk/prerm" "$BUILD/control/prerm"
 chmod 755 "$BUILD/control/postinst" "$BUILD/control/prerm"
 echo "/etc/rut-agent.conf" > "$BUILD/control/conffiles"
 
-( cd "$BUILD/control" && tar czf ../control.tar.gz ./control ./postinst ./prerm ./conffiles )
-( cd "$BUILD/data" && tar czf ../data.tar.gz ./etc ./usr ./www )
+# Alles gehoert root: sonst landen UID und Name des bauenden Benutzers im
+# Paket. bsdtar (macOS) und GNU-tar brauchen dafuer verschiedene Optionen.
+if tar --version 2>/dev/null | grep -q bsdtar; then
+	OWNER="--uid 0 --gid 0 --uname root --gname root"
+else
+	OWNER="--owner=0 --group=0 --numeric-owner"
+fi
+
+# shellcheck disable=SC2086
+( cd "$BUILD/control" && tar $OWNER -czf ../control.tar.gz ./control ./postinst ./prerm ./conffiles )
+# shellcheck disable=SC2086
+( cd "$BUILD/data" && tar $OWNER -czf ../data.tar.gz ./etc ./usr ./www )
 echo "2.0" > "$BUILD/debian-binary"
 
 rm -f "$OUT"

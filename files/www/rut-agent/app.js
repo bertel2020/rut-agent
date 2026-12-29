@@ -234,6 +234,9 @@ document.getElementById("login-btn").addEventListener("click", () => {
 });
 
 document.getElementById("btn-logout").addEventListener("click", () => {
+  // Sitzung auch auf dem Router beenden. apiPost liest die sid sofort,
+  // daher vor clearSid(); offline wird trotzdem lokal abgemeldet.
+  apiPost("logout").catch(() => {});
   clearSid();
   stopPolling();
   appRoot.classList.add("hidden");
@@ -1130,7 +1133,7 @@ document.getElementById("config-form").addEventListener("submit", async (e) => {
   if (pass) fields.mqtt_pass = pass;
 
   const res = await apiPost("save-config", fields);
-  document.getElementById("config-note").textContent = res.note || (res.saved ? "Gespeichert." : "Fehler beim Speichern.");
+  document.getElementById("config-note").textContent = res.error || res.note || (res.saved ? "Gespeichert." : "Fehler beim Speichern.");
   document.getElementById("cfg-mqtt-pass").value = "";
 });
 

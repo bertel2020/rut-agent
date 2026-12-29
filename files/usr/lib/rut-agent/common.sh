@@ -96,9 +96,10 @@ VERSION_FILE="${LIB_DIR:-/usr/local/usr/lib/rut-agent}/VERSION"
 EVENTS_LOG="${CACHE_DIR}/service_router_events_log"
 EVENTS_LOG_MAX=40
 
-mqtt_auth=""
-[ -n "$MQTT_USER" ] && mqtt_auth="-u $MQTT_USER"
-[ -n "$MQTT_PASS" ] && mqtt_auth="$mqtt_auth -P $MQTT_PASS"
+# Broker-Zugangsdaten fuer die MQTT-Skripte per Umgebung statt als
+# Argumente: so bleiben Leerzeichen/Sonderzeichen erhalten, und das
+# Passwort steht nicht in der Prozessliste.
+export RUT_MQTT_USER="$MQTT_USER" RUT_MQTT_PASS="$MQTT_PASS"
 
 # CMD_DIR: eigene Kommando-Dropbox, getrennt vom Status-Cache. Vorher teilten sich Status-Cache UND
 # GUI-Kommandodateien (_cmd_*) denselben 1777-Ordner - dadurch konnte
@@ -108,26 +109,45 @@ mqtt_auth=""
 # Daemon) umgeht Dateirechte ohnehin, braucht also kein chmod/chown auf
 # sich selbst.
 CMD_DIR="${CACHE_DIR}/cmd"
-mkdir -p "$CACHE_DIR" "$CMD_DIR" 2>/dev/null
 
-# Status-Cache: nur noch root (Daemon) schreibt hier hinein, alle
-# anderen duerfen nur noch LESEN (das CGI als UID 575 braucht das zum
-# Ausliefern der Status-Werte ans GUI) - verhindert, dass ein anderer
-# lokaler Prozess gefaelschte Status-Werte unterschiebt. Vorher 1777
-# (auch beschreibbar).
-chmod 755 "$CACHE_DIR" 2>/dev/null
-
-# chown/chmod auf CMD_DIR: schlagen als UID 575 (wenn das CGI vor dem
-# Daemon zum ersten Mal nach einem Neustart laeuft und den Ordner selbst
-# per mkdir anlegt) harmlos fehl - der Ordner gehoert dann schon uhttpd
-# selbst (mkdir erzeugt ihn mit der eigenen UID/GID), das chown/chmod
-# hier ist dann nur eine no-op-Absicherung. Als root (Daemon-Start)
-# greift es garantiert.
-chown uhttpd:uhttpd "$CMD_DIR" 2>/dev/null
-chmod 0700 "$CMD_DIR" 2>/dev/null
+# Beide Ordner legt nur der Daemon (root) an. Das CGI (UID uhttpd) darf das
+# nicht: ihm gehoerte sonst CACHE_DIR, und root wuerde darin Symlinks folgen.
+# Ein Ordner, der root nicht gehoert, oder ein Symlink wird entfernt.
+#
+# Status-Cache: nur root schreibt, alle duerfen lesen (755). CMD_DIR gehoert
+# exklusiv uhttpd (0700).
+if [ "$(id -u)" = "0" ]; then
+	if [ -L "$CACHE_DIR" ] || { [ -e "$CACHE_DIR" ] && [ ! -O "$CACHE_DIR" ]; }; then
+		rm -rf "$CACHE_DIR"
+	fi
+	mkdir -p "$CACHE_DIR" 2>/dev/null
+	chmod 755 "$CACHE_DIR" 2>/dev/null
+	if [ -L "$CMD_DIR" ] || { [ -e "$CMD_DIR" ] && [ ! -d "$CMD_DIR" ]; }; then
+		rm -f "$CMD_DIR"
+	fi
+	mkdir -p "$CMD_DIR" 2>/dev/null
+	chown uhttpd:uhttpd "$CMD_DIR" 2>/dev/null
+	chmod 0700 "$CMD_DIR" 2>/dev/null
+fi
 
 log() {
 	logger -t rut-agent "$*"
+}
+
+# Gueltige Werte je Zahlen-/Schalterfeld: ganze Zahl ohne fuehrende Null in
+# den Grenzen. Alles andere bricht Shell-Arithmetik oder das JSON von
+# agent_config. Gilt fuer CGI (beim Speichern) und Daemon (beim Start).
+conf_value_ok() {
+	# $1=VARNAME $2=Wert
+	case "$1" in
+	MQTT_ENABLED | WG_ENABLED) case "$2" in 0 | 1) return 0 ;; *) return 1 ;; esac ;;
+	MQTT_PORT) _min=1 _max=65535 ;;
+	POLL_INTERVAL_SYSTEM | POLL_INTERVAL_DATAUSAGE | WG_INTERVAL) _min=5 _max=86400 ;;
+	HANDSHAKE_TIMEOUT) _min=1 _max=86400 ;;
+	*) return 0 ;;
+	esac
+	case "$2" in '' | 0* | *[!0-9]* | ???????*) return 1 ;; esac
+	[ "$2" -ge "$_min" ] && [ "$2" -le "$_max" ]
 }
 
 # $1=Kategorie (z.B. "signal","gps","resources","wireguard") $2=fertig
@@ -198,8 +218,7 @@ mqtt_pub_spool() {
 start_pubd() {
 	[ "$MQTT_ENABLED" = "1" ] || return 0
 	pubd_alive && return 0
-	# shellcheck disable=SC2086
-	"$MQTT_PUBD_BIN" -h "$MQTT_HOST" -p "$MQTT_PORT" $mqtt_auth \
+	"$MQTT_PUBD_BIN" -h "$MQTT_HOST" -p "$MQTT_PORT" \
 		--spool "$PUB_SPOOL_DIR" --pidfile "$PUBD_PID_FILE" &
 }
 
@@ -218,7 +237,7 @@ mqtt_pub() {
 			flag=""
 			[ "$retain" = "1" ] && flag="-r"
 			# shellcheck disable=SC2086
-			"$MQTT_PUB_BIN" -h "$MQTT_HOST" -p "$MQTT_PORT" $mqtt_auth $flag -t "$topic" -m "$payload" \
+			"$MQTT_PUB_BIN" -h "$MQTT_HOST" -p "$MQTT_PORT" $flag -t "$topic" -m "$payload" \
 				|| log "publish auf $topic fehlgeschlagen"
 		}
 	fi
@@ -397,21 +416,56 @@ set_wifi_5() {
 # WLAN-Pfad, nicht direkt dokumentiert bestaetigt. Mit probe.sh pruefen,
 # ob 'uci commit network' + ifup/ifdown ausreicht oder RutOS hier eine
 # eigene Aktion (aehnlich 'wifi reload') braucht.
+#
+# Bewusst unabhaengig vom aktiven SIM-Slot: nach dem Abschalten ist kein
+# Interface mehr "up", der Slot liesse sich beim Einschalten nicht mehr
+# bestimmen. Deshalb schaltet AUS beide Slots ab und merkt sich in der
+# uci-Option "rut_agent_off", welche Interfaces wir selbst abgeschaltet
+# haben. EIN gibt genau diese wieder frei; ohne Merker (von Hand oder von
+# einer aelteren Version abgeschaltet) alle abgeschalteten.
 set_mobile_data() {
 	val="$1" # "1"=an "0"=aus
-	sim="$(get_active_sim)"
-	[ -n "$sim" ] || sim=1
-	iface="mob1s${sim}a1"
-	disabled=1
-	[ "$val" = "1" ] && disabled=0
-	uci set "network.${iface}.disabled=${disabled}" 2>/dev/null
+	marked=0
+	for iface in mob1s1a1 mob1s2a1; do
+		[ "$(uci get "network.${iface}.rut_agent_off" 2>/dev/null)" = "1" ] && marked=1
+	done
+	for iface in mob1s1a1 mob1s2a1; do
+		[ -n "$(uci get "network.${iface}" 2>/dev/null)" ] || continue
+		disabled="$(uci get "network.${iface}.disabled" 2>/dev/null)"
+		if [ "$val" = "1" ]; then
+			if [ "$marked" = "1" ]; then
+				[ "$(uci get "network.${iface}.rut_agent_off" 2>/dev/null)" = "1" ] || continue
+			else
+				[ "$disabled" = "1" ] || continue
+			fi
+			uci set "network.${iface}.disabled=0"
+			uci delete "network.${iface}.rut_agent_off" 2>/dev/null
+		else
+			[ "$disabled" = "1" ] && continue
+			uci set "network.${iface}.disabled=1"
+			uci set "network.${iface}.rut_agent_off=1"
+		fi
+	done
 	uci commit network
-	if [ "$val" = "1" ]; then
-		ifup "$iface" >/dev/null 2>&1
-	else
-		ifdown "$iface" >/dev/null 2>&1
-	fi
+	for iface in mob1s1a1 mob1s2a1; do
+		if [ "$val" != "1" ]; then
+			ifdown "$iface" >/dev/null 2>&1
+		elif [ "$(uci get "network.${iface}.disabled" 2>/dev/null)" = "0" ]; then
+			ifup "$iface" >/dev/null 2>&1
+		fi
+	done
 	mqtt_pub "service/router/mobile_data_state" "$val"
+}
+
+# "1" wenn Mobildaten an sind: ein Slot ist verbunden, oder keiner der
+# beiden ist abgeschaltet.
+mobile_data_state() {
+	if [ -z "$(get_active_sim)" ]; then
+		for iface in mob1s1a1 mob1s2a1; do
+			[ "$(uci get "network.${iface}.disabled" 2>/dev/null)" = "1" ] && { echo 0; return; }
+		done
+	fi
+	echo 1
 }
 
 # Startet die Mobilfunk-Verbindung neu (Modem-Ebene, nicht nur ifdown/
@@ -442,11 +496,7 @@ publish_switch_states() {
 	v=0; radios_enabled 5 && v=1
 	mqtt_pub "service/router/wifi5_state" "$v"
 
-	sim="$(get_active_sim)"
-	[ -n "$sim" ] || sim=1
-	v=1
-	[ "$(uci get "network.mob1s${sim}a1.disabled" 2>/dev/null)" = "1" ] && v=0
-	mqtt_pub "service/router/mobile_data_state" "$v"
+	mqtt_pub "service/router/mobile_data_state" "$(mobile_data_state)"
 }
 
 # UNSICHER: /usr/bin/sim_switch ist laut Recherche nur fuer RUTX11

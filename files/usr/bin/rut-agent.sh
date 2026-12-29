@@ -46,6 +46,20 @@ LIB_DIR="$(dirname "$0")/../lib/rut-agent"
 : "${WG_INTERVAL:=60}"
 : "${HANDSHAKE_TIMEOUT:=180}"
 
+# Von Hand oder von aelteren Versionen gespeicherte ungueltige Werte durch
+# die Vorgaben ersetzen, statt an ihnen abzustuerzen.
+sanitize_config() {
+	for _def in MQTT_ENABLED:1 MQTT_PORT:1883 POLL_INTERVAL_SYSTEM:30 \
+		POLL_INTERVAL_DATAUSAGE:900 WG_ENABLED:1 WG_INTERVAL:60 HANDSHAKE_TIMEOUT:180; do
+		_name="${_def%%:*}"
+		eval "_value=\$$_name"
+		conf_value_ok "$_name" "$_value" && continue
+		log "Ungueltiger Wert fuer ${_name}: '${_value}' - nutze ${_def#*:}"
+		eval "$_name=${_def#*:}"
+	done
+}
+sanitize_config
+
 CMD_TOPIC_PREFIX="service/router/cmd/"
 AGENT_STATUS_TOPIC="service/router/agent_status"
 
@@ -167,6 +181,19 @@ publish_config_export() {
 	} >"${CACHE_DIR}/.config_export" 2>/dev/null
 }
 
+# Nach dem Speichern den Stand aus der DATEI veroeffentlichen, nicht die beim
+# Start eingelesenen Werte - sonst zeigt das GUI die alten an und schreibt sie
+# beim naechsten Speichern zurueck. Subshell: der laufende Dienst arbeitet bis
+# zum Neustart mit seinen bisherigen Werten weiter.
+publish_saved_config() {
+	(
+		. "$CONF"
+		sanitize_config
+		publish_agent_config
+		publish_config_export
+	)
+}
+
 # Dropbox-Konsument fuers GUI (rut-agent-api schreibt hier hinein,
 # siehe common.sh Kopfkommentar "Ausfuehrung") - laeuft im Daemon (root),
 # einmal pro Hauptschleifen-Tick (~5s). Eine Kommandodatei pro Aktion,
@@ -179,7 +206,12 @@ publish_config_export() {
 #   _cmd_config_<VARNAME>    Inhalt=value  -> conf_set() in $CONF
 process_gui_commands() {
 	for f in "${CMD_DIR}"/_cmd_*; do
-		[ -e "$f" ] || continue
+		# Nur echte Dateien: ein Symlink wuerde root fremde Dateien lesen
+		# lassen, ein FIFO die Schleife blockieren.
+		if [ -L "$f" ] || [ ! -f "$f" ]; then
+			[ -e "$f" ] || [ -L "$f" ] && rm -rf "$f"
+			continue
+		fi
 		base="$(basename "$f")"
 		value="$(cat "$f" 2>/dev/null)"
 		rm -f "$f"
@@ -203,10 +235,12 @@ process_gui_commands() {
 			case "$varname" in
 			MQTT_ENABLED | MQTT_HOST | MQTT_PORT | MQTT_USER | MQTT_PASS | MAC_IFACE | \
 				POLL_INTERVAL_SYSTEM | POLL_INTERVAL_DATAUSAGE | WG_ENABLED | WG_INTERVAL | HANDSHAKE_TIMEOUT)
-				conf_set "$varname" "$value"
-				log "Konfigurationsfeld $varname per GUI aktualisiert."
-				publish_agent_config
-				publish_config_export
+				if ! conf_value_ok "$varname" "$value"; then
+					log "Ungueltiger Wert fuer $varname verworfen."
+				elif conf_set "$varname" "$value"; then
+					log "Konfigurationsfeld $varname per GUI aktualisiert."
+					publish_saved_config
+				fi
 				;;
 			*)
 				log "process_gui_commands(): unbekanntes/nicht erlaubtes Config-Feld '$varname' ignoriert."
@@ -898,8 +932,7 @@ publish_wireguard() {
 command_listener_loop() {
 	while :; do
 		mqtt_pub "$AGENT_STATUS_TOPIC" "online" 1
-		# shellcheck disable=SC2086
-		"$MQTT_SUB_BIN" -h "$MQTT_HOST" -p "$MQTT_PORT" $mqtt_auth \
+		"$MQTT_SUB_BIN" -h "$MQTT_HOST" -p "$MQTT_PORT" \
 			--will-topic "$AGENT_STATUS_TOPIC" --will-message offline --will-retain \
 			-t "${CMD_TOPIC_PREFIX}#" -v |
 			while read -r topic value; do

@@ -97,8 +97,9 @@ Zeiträume in `data_usage`: `today`, `24h` (wie `today`), `week`, `month`,
 Alle Befehle gehen an `service/router/cmd/<Name>`.
 
 > [!WARNING]
-> **Befehle nie retained senden.** Sonst werden sie bei jeder Neuverbindung
-> wiederholt, bei `reboot` entsteht eine Neustart-Schleife.
+> **Befehle nicht retained senden.** Einen beim Broker gespeicherten Befehl
+> ignoriert der Agent beim (Wieder-)Verbinden und vermerkt das im Log, damit
+> z. B. `reboot` keine Neustart-Schleife auslöst.
 
 | Name | Wert | Wirkung |
 |---|---|---|
