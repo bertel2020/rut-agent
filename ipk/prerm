@@ -1,0 +1,32 @@
+#!/bin/sh
+# prerm - laeuft VOR dem Entfernen der Paketdateien (opkg remove/upgrade).
+# Stoppt den Dienst und raeumt die eigene uhttpd-Instanz ab - beides ist
+# kein von opkg getracktes File, muss also hier explizit passieren
+# (Gegenstueck zu postinst, macht denselben Job wie uninstall.sh).
+# /etc/rut-agent.conf ist als "conffiles" markiert - opkg laesst es beim
+# Entfernen automatisch stehen (wie uninstall.sh ohne --purge).
+
+/etc/init.d/rut-agent stop 2>/dev/null
+/etc/init.d/rut-agent disable 2>/dev/null
+
+if uci get uhttpd.rut_agent >/dev/null 2>&1; then
+	uci delete uhttpd.rut_agent
+	uci commit uhttpd
+	/etc/init.d/uhttpd restart
+fi
+
+rm -rf /tmp/rut-agent-cache
+
+# Gegenstueck zum BEGIN/END-Block, den postinst in /etc/sysupgrade.conf
+# eintraegt (siehe dort) - laeuft hier auch bei einem Upgrade (prerm vor
+# postinst), postinst legt den Eintrag danach einfach wieder an, exakt
+# wie beim uhttpd.rut_agent-uci-Abschnitt oben.
+[ -f /etc/sysupgrade.conf ] && sed -i "/# BEGIN rut-agent/,/# END rut-agent/d" /etc/sysupgrade.conf
+
+# Staging fuer RutOS' Package Restore (siehe postinst) mit entfernen,
+# sonst wuerde ein deinstalliertes rut-agent nach dem naechsten
+# Firmware-Update wieder auftauchen. Bei einem Upgrade legt postinst es neu an.
+rm -f /etc/backup_packages/rut-agent.ipk
+rm -rf /usr/local/usr/share/rut-agent
+
+exit 0

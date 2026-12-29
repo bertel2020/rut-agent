@@ -1,0 +1,338 @@
+#!/bin/sh
+# rut-agent-api - CGI-Backend fuer das GUI (www/rut-agent/index.html).
+# Von uhttpd ausgefuehrt (Standard-OpenWrt-CGI: Datei unter /www/cgi-bin/,
+# ausfuehrbar, Shebang) - siehe docs/technik.md "GUI" zur Voraussetzung, dass
+# uhttpds cgi-bin ueberhaupt aktiv ist (mit probe.sh pruefen).
+#
+# Sicherheit/Architektur: dieses Skript laeuft unter uhttpd als
+# unprivilegierter User (UID 575 "uhttpd", live bestaetigt) - es kann
+# selbst kein $CONF (mode 600, root) lesen und keine privilegierten
+# Aktionen (uci/reboot/...) ausfuehren. Auth laeuft daher ueber
+# ubus_login()/ubus_session_valid() (common.sh) - ein echter RUT-Login
+# (root oder ein anderer RutOS-Benutzer) gegen rpcd/ubus, KEIN separates
+# GUI_TOKEN mehr. Privilegierte Aktionen (control/save-config/restart)
+# werden NICHT hier ausgefuehrt, sondern als kleine Kommandodatei in
+# $CACHE_DIR abgelegt und vom Daemon (root, laeuft schon als procd-
+# Dienst) binnen ~5s abgeholt - siehe common.sh Kopfkommentar und
+# rut-agent.sh's process_gui_commands(). Kein direktes Root-Ausfuehren
+# vom unprivilegierten CGI aus.
+
+LIB_DIR="$(dirname "$0")/../../usr/lib/rut-agent"
+[ -r "${LIB_DIR}/common.sh" ] || LIB_DIR="/usr/local/usr/lib/rut-agent"
+. "${LIB_DIR}/common.sh"
+
+# ---------------------------------------------------------------------------
+# CGI-Grundlagen: Request lesen, x-www-form-urlencoded parsen (kein JSON-
+# Parser noetig - Query-String UND POST-Body sind beide "key=value&...")
+# ---------------------------------------------------------------------------
+urldecode() {
+	enc="$(printf '%s' "$1" | sed 's/+/ /g')"
+	printf '%b' "$(printf '%s' "$enc" | sed 's/%/\\x/g')"
+}
+
+qs_get() {
+	# $1=Name $2=kombinierter Query-String -> Wert auf stdout, Exit 1 wenn
+	# der Name gar nicht vorkommt (leerer Wert ist gueltig und Exit 0).
+	key="$1"
+	qs="$2"
+	found=1
+	old_ifs="$IFS"
+	IFS='&'
+	for pair in $qs; do
+		k="${pair%%=*}"
+		v="${pair#*=}"
+		[ "$k" = "$pair" ] && v=""
+		if [ "$k" = "$key" ]; then
+			found=0
+			break
+		fi
+	done
+	IFS="$old_ifs"
+	[ "$found" = "0" ] || return 1
+	urldecode "$v"
+}
+
+post_body=""
+if [ "${REQUEST_METHOD:-GET}" = "POST" ] && [ -n "${CONTENT_LENGTH:-}" ] && [ "${CONTENT_LENGTH:-0}" -gt 0 ] 2>/dev/null; then
+	post_body="$(dd bs=1 count="$CONTENT_LENGTH" 2>/dev/null)"
+fi
+params="${QUERY_STRING:-}"
+[ -n "$post_body" ] && params="${params}&${post_body}"
+
+json_response() {
+	printf 'Content-Type: application/json\n\n'
+	printf '%s' "$1"
+}
+
+json_error() {
+	printf 'Status: %s Error\n' "$1"
+	printf 'Content-Type: application/json\n\n'
+	printf '{"error":"%s"}' "$(json_esc "$2")"
+}
+
+# Kommando-Datei fuer den Daemon ablegen (siehe common.sh Kopfkommentar).
+# Atomar per mv, damit der Daemon nie eine halbgeschriebene Datei sieht.
+# CMD_DIR statt CACHE_DIR (siehe common.sh) - eigene, nur uhttpd:uhttpd
+# gehoerende Dropbox statt des allgemeinen, jetzt nur noch lesbaren
+# Status-Cache-Ordners.
+queue_cmd() {
+	# $1=Dateiname (ohne Pfad) $2=Inhalt
+	tmp="${CMD_DIR}/.tmp.$$.$1"
+	printf '%s' "$2" >"$tmp" 2>/dev/null && mv -f "$tmp" "${CMD_DIR}/$1" 2>/dev/null
+}
+
+# ---------------------------------------------------------------------------
+# Login (action=login, ohne sid) - alles andere braucht eine gueltige sid.
+# ---------------------------------------------------------------------------
+# Eine Konstante statt an zwei Stellen (ubus_login()-Aufruf UND
+# Login-Antwort fuers GUI) denselben Wert hart zu kodieren - das GUI
+# zeigt damit rechtzeitig vor dem echten ubus-Session-Ablauf eine Warnung
+# (siehe app.js), ohne die 1800 dort nochmal separat pflegen zu muessen.
+SESSION_TIMEOUT_S=1800
+
+do_login() {
+	user="$(qs_get username "$params" 2>/dev/null)"
+	pass="$(qs_get password "$params" 2>/dev/null)"
+	if [ -z "$user" ]; then
+		json_error 400 "Benutzername fehlt"
+		return
+	fi
+	sid="$(ubus_login "$user" "$pass" "$SESSION_TIMEOUT_S")"
+	if [ -z "$sid" ]; then
+		json_error 403 "Anmeldung fehlgeschlagen (falscher Benutzername oder falsches Passwort)"
+		return
+	fi
+	json_response "{\"sid\":\"$(json_esc "$sid")\",\"user\":\"$(json_esc "$user")\",\"timeout\":${SESSION_TIMEOUT_S}}"
+}
+
+action="$(qs_get action "$params" 2>/dev/null)"
+
+if [ "$action" = "login" ]; then
+	do_login
+	exit 0
+fi
+
+# ---------------------------------------------------------------------------
+# Auth fuer alle anderen Aktionen - echte RUT-ubus-Session statt Token.
+# Auch rein lesende Aktionen (status/config) dahinter, koennten Netz-/
+# SIM-Infos preisgeben. sid kommt per POST-Body (bzw. Query-String als
+# Fallback fuer evtl. GET-Aufrufe) - KEIN Custom-Header mehr (X-Agent-
+# Session war hier frueher vorgesehen, live aber widerlegt: diese
+# uhttpd-Instanz reicht CGI-Skripten keine beliebigen Custom-Header
+# durch, siehe docs/technik.md "Sicherheitshärtung").
+# ---------------------------------------------------------------------------
+sid="$(qs_get sid "$params" 2>/dev/null)"
+
+if ! ubus_session_valid "$sid"; then
+	json_error 401 "Sitzung abgelaufen oder ungueltig - bitte erneut anmelden."
+	exit 0
+fi
+
+# Zusaetzliche Rollenpruefung fuer schreibende/steuernde Aktionen (siehe
+# eine gueltige Sitzung allein sagt nichts darueber aus, ob der
+# angemeldete Nutzer diese Aktion ausfuehren darf.
+# Lesende Aktionen (status/config/config_export/logs) brauchen nur eine
+# gueltige Sitzung, wie bisher. "root"/"admin" sind auf diesem Geraet
+# aktuell die einzigen vergebenen rpcd-Gruppen (siehe
+# ubus_session_group()) - RutOS' eigene, restriktivere "user"-Gruppe
+# faellt hier bewusst durch, analog zu deren eigenem ACL-Ausschluss von
+# "network*".
+case "$action" in
+save-config | restart | control)
+	group="$(ubus_session_group "$sid")"
+	case "$group" in
+	root | admin) : ;;
+	*)
+		json_error 403 "Für diese Aktion fehlen die nötigen Rechte."
+		exit 0
+		;;
+	esac
+	;;
+esac
+
+# ---------------------------------------------------------------------------
+# Aktionen
+# ---------------------------------------------------------------------------
+do_status() {
+	now="$(date +%s)"
+	hb=0
+	[ -r "${CACHE_DIR}/_heartbeat" ] && hb="$(cat "${CACHE_DIR}/_heartbeat" 2>/dev/null)"
+	case "$hb" in '' | *[!0-9]*) hb=0 ;; esac
+	age=$((now - hb))
+	running="false"
+	if [ "$hb" -gt 0 ] && [ "$age" -lt 120 ]; then
+		running="true"
+	fi
+
+	# Cache-Keys sind die schon sanitisierten Dateinamen (Topic mit "_"
+	# statt "/", siehe common.sh's mqtt_pub) - bewusst NICHT zurueck in
+	# Slash-Form konvertiert (waere verlustbehaftet, da echte Topics wie
+	# "service/router/wifi24_state" selbst schon Unterstriche enthalten).
+	# app.js kennt dieselbe Umwandlung und fragt mit demselben Key ab.
+	# GUI-Kommanddateien (_cmd_*) sind hier keine Status-Werte, ausblenden.
+	# Punkt-Dateien (".*") sind grundsaetzlich intern - eigene Temp-Dateien
+	# (".tmp.*", eigene wie auch die div. Python-Helfer wie history_ring.py/
+	# wg_connected_since.py) UND deren persistente State-Dateien (z.B.
+	# ".wg_connected_since") - nie ein eigener Status-Topic ohne dass er
+	# das hier explizit anders benannt bekaeme.
+	topics_json=""
+	first=1
+	for f in "${CACHE_DIR}"/*; do
+		[ -f "$f" ] || continue
+		base="$(basename "$f")"
+		case "$base" in _heartbeat | _cmd_* | .*) continue ;; esac
+		content="$(cat "$f" 2>/dev/null)"
+		case "$content" in
+		'{'* | '['*) val="$content" ;;
+		*) val="\"$(json_esc "$content")\"" ;;
+		esac
+		[ "$first" = "1" ] || topics_json="${topics_json},"
+		topics_json="${topics_json}\"$(json_esc "$base")\":${val}"
+		first=0
+	done
+
+	json_response "{\"agent_running\":${running},\"heartbeat_age_s\":${age},\"topics\":{${topics_json}}}"
+}
+
+do_config() {
+	# Kommt jetzt aus dem Status-Cache (vom Daemon per publish_agent_config()
+	# gepflegt) statt direkt aus $CONF gelesen zu werden - dieses Skript
+	# kann $CONF (mode 600, root) als UID 575 gar nicht lesen, siehe
+	# Kopfkommentar. Dateiname kommt vom MQTT-Topic "service/router/
+	# agent_config" (mqtt_pub()'s '/' -> '_'), NICHT vom Projektnamen -
+	# bleibt "router" auch nach der rut-agent-Umbenennung (sonst
+	# Verwechslungsgefahr mit einem echten "rut_agent"-Praefix, siehe
+	# 2026-09-20 Bug: sed-Rename hatte diesen String versehentlich
+	# mitgetroffen, "config" fehlte dadurch komplett im GUI).
+	f="${CACHE_DIR}/service_router_agent_config"
+	if [ -r "$f" ]; then
+		json_response "$(cat "$f")"
+	else
+		json_error 503 "Konfiguration noch nicht verfuegbar - Dienst laeuft gerade erst an?"
+	fi
+}
+
+do_save_config() {
+	changed=0
+	for map in mqtt_enabled:MQTT_ENABLED mqtt_host:MQTT_HOST mqtt_port:MQTT_PORT mqtt_user:MQTT_USER \
+		mac_iface:MAC_IFACE poll_interval_system:POLL_INTERVAL_SYSTEM \
+		poll_interval_datausage:POLL_INTERVAL_DATAUSAGE wg_enabled:WG_ENABLED \
+		wg_interval:WG_INTERVAL handshake_timeout:HANDSHAKE_TIMEOUT; do
+		pname="${map%%:*}"
+		vname="${map#*:}"
+		val="$(qs_get "$pname" "$params" 2>/dev/null)" || continue
+		queue_cmd "_cmd_config_${vname}" "$val"
+		changed=1
+	done
+	pw="$(qs_get mqtt_pass "$params" 2>/dev/null)"
+	if [ -n "$pw" ]; then
+		queue_cmd "_cmd_config_MQTT_PASS" "$pw"
+		changed=1
+	fi
+	if [ "$changed" = "1" ]; then
+		json_response '{"saved":true,"note":"Wird vom Dienst binnen ~5s uebernommen. Fuer Broker-/Intervall-Aenderungen danach zusaetzlich Dienst neu starten (Aktion restart)."}'
+	else
+		json_response '{"saved":false,"note":"keine bekannten Felder im Request gefunden"}'
+	fi
+}
+
+# Sanitisierte Config als Download (Admin-Tab, Button "Config
+# exportieren") - Datei kommt fertig vom Daemon (publish_config_export()
+# in rut-agent.sh, MQTT_PASS dort schon durch Platzhalter ersetzt), dieses
+# Skript liefert sie nur mit Content-Disposition aus. Eigene Header-Zeilen
+# statt json_response()/json_error(), da hier kein JSON zurueckkommt.
+do_config_export() {
+	f="${CACHE_DIR}/.config_export"
+	if [ ! -r "$f" ]; then
+		json_error 503 "Konfiguration noch nicht verfuegbar - Dienst laeuft gerade erst an?"
+		return
+	fi
+	printf 'Content-Type: text/plain; charset=utf-8\n'
+	printf 'Content-Disposition: attachment; filename="rut-agent.conf.txt"\n\n'
+	cat "$f"
+}
+
+do_restart() {
+	queue_cmd "_cmd_control_restart-self" "1"
+	json_response '{"restarting":true}'
+}
+
+# Log-Auszug fuers Admin-Tab (Troubleshooting ohne SSH). 'logread' laeuft
+# auch unter uhttpds unprivilegiertem User erfolgreich (Gruppe "logd",
+# live per 'id uhttpd' bestaetigt) - anders als $CONF also kein
+# Root-Privileg noetig. Filtert auf "rut-agent" (matched sowohl die
+# eigenen logger-Zeilen als auch procd's Service-Events fuer diesen
+# Dienst) statt das komplette, viel groessere Systemlog zu liefern.
+do_logs() {
+	n="$(qs_get lines "$params" 2>/dev/null)"
+	case "$n" in '' | *[!0-9]*) n=150 ;; esac
+	[ "$n" -gt 500 ] && n=500
+	json_response "$(logread 2>/dev/null | grep -i 'rut-agent' | tail -n "$n" | awk '
+		BEGIN { printf "{\"lines\":[" }
+		{
+			line = $0
+			gsub(/\\/, "\\\\", line)
+			gsub(/"/, "\\\"", line)
+			printf "%s\"%s\"", (NR>1 ? "," : ""), line
+		}
+		END { printf "]}" }
+	')"
+}
+
+do_control() {
+	control="$(qs_get control "$params" 2>/dev/null)"
+	value="$(qs_get value "$params" 2>/dev/null)"
+	case "$control" in
+	wifi | wifi24 | wifi5)
+		case "$value" in 1 | 0) ;; *) json_error 400 "ungueltiger Wert"; return ;; esac
+		;;
+	mobile-data)
+		case "$value" in 1 | 0) ;; *) json_error 400 "ungueltiger Wert"; return ;; esac
+		;;
+	sim)
+		case "$value" in 1 | 2) ;; *) json_error 400 "ungueltiger Wert"; return ;; esac
+		;;
+	reboot)
+		value=1
+		;;
+	speedtest)
+		value=1
+		;;
+	mobile-restart)
+		value=1
+		;;
+	*)
+		json_error 400 "unbekanntes Kommando"
+		return
+		;;
+	esac
+	queue_cmd "_cmd_control_${control}" "$value"
+	json_response "{\"ok\":true,\"control\":\"$(json_esc "$control")\",\"value\":\"$(json_esc "$value")\"}"
+}
+
+# Single Sign-On zur RutOS-WebUI (Port 80/443): deren Session-Cookie heisst
+# "token" und enthaelt dieselbe ubus-Session-ID, die ubus_login() hier
+# schon geliefert hat (siehe /www/cgi-bin/sso_callback am Router). Cookies
+# sind NICHT portgebunden - ein hier gesetztes "token" geht daher auch an
+# die WebUI auf demselben Host. Die WebUI erzwingt ihre eigenen ACLs pro
+# Session, also keine Rechteerweiterung. Per POST statt Link mit sid in
+# der URL (keine Sitzungs-ID im Query-String).
+do_webui_sso() {
+	case "$sid" in '' | *[!A-Za-z0-9]*) json_error 400 "ungueltige Sitzung"; return ;; esac
+	secure=""
+	[ -n "${HTTPS:-}" ] && secure="; Secure"
+	printf 'Set-Cookie: token=%s; Path=/; SameSite=Strict; HttpOnly%s\n' "$sid" "$secure"
+	json_response '{"ok":true}'
+}
+
+case "$action" in
+webui_sso) do_webui_sso ;;
+status) do_status ;;
+config) do_config ;;
+config_export) do_config_export ;;
+save-config) do_save_config ;;
+restart) do_restart ;;
+control) do_control ;;
+logs) do_logs ;;
+*) json_error 400 "unbekannte oder fehlende action" ;;
+esac

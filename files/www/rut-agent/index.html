@@ -1,0 +1,330 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RUT-Agent</title>
+<link rel="icon" type="image/svg+xml" href="logo.svg">
+<link rel="stylesheet" href="style.css">
+<!-- "Zum Home-Bildschirm hinzufuegen" (Handy im Fahrzeug ist der
+     Haupt-Zugriffsweg fuers GUI) - eigenes App-Icon/Vollbild statt eines
+     nackten Browser-Tabs. Kein Service Worker/Offline-Cache (waere hier
+     eher schaedlich: das GUI soll immer den aktuellen Cache-Stand vom
+     Router zeigen, kein veraltetes Offline-HTML). -->
+<link rel="manifest" href="manifest.json">
+<meta name="theme-color" content="#0c1016">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="RUT-Agent">
+</head>
+<body>
+<div id="login" class="overlay">
+  <div class="login-box">
+    <img src="logo.svg" class="logo" alt="">
+    <h1>RUT-Agent</h1>
+    <p>Anmeldung mit dem normalen RutOS-Login (root oder Admin-Benutzer).</p>
+    <input id="login-user" type="text" placeholder="Benutzername" autocomplete="username">
+    <input id="login-pass" type="password" placeholder="Passwort" autocomplete="current-password">
+    <button id="login-btn">Verbinden</button>
+    <p id="login-error" class="error"></p>
+  </div>
+</div>
+
+<div id="app" class="hidden">
+  <header>
+    <div class="brand">
+      <img src="logo.svg" class="logo" alt="">
+      <h1>RUT-Agent</h1>
+    </div>
+    <span class="header-right">
+      <a id="webui-link" class="badge webui-link" href="/" target="_blank" rel="noopener">RutOS ↗</a>
+      <span id="agent-badge" class="badge">--</span>
+    </span>
+  </header>
+
+  <nav id="tabs">
+    <button class="tab-btn active" data-tab="status">Status</button>
+    <button class="tab-btn" data-tab="control">Steuerung</button>
+    <button class="tab-btn" data-tab="admin">Admin</button>
+  </nav>
+
+  <div id="agent-down-hint" class="session-warning hidden">
+    Der Dienst läuft nicht (Heartbeat veraltet). Nach einem RutOS-Update die rut-agent-<code>.ipk</code> neu installieren (<code>opkg install</code>, siehe README "Firmware-Updates") - sonst per SSH <code>/etc/init.d/rut-agent restart</code> versuchen.
+  </div>
+
+  <div id="session-warning" class="session-warning hidden">
+    Sitzung läuft in Kürze ab - bitte Änderungen sichern und danach erneut anmelden.
+  </div>
+
+  <main>
+    <section id="tab-status" class="tab-panel active">
+      <div class="card">
+        <h2>System</h2>
+        <dl class="kv">
+          <dt>Laufzeit</dt><dd id="v-uptime">--</dd>
+          <dt>Hostname</dt><dd id="v-hostname">--</dd>
+          <dt>MAC-Adresse</dt><dd id="v-mac">--</dd>
+          <dt>IPv4</dt><dd id="v-ipv4status">--</dd>
+          <dt>IPv6</dt><dd id="v-ipv6status">--</dd>
+          <dt>DNS</dt><dd id="v-dnsstatus">--</dd>
+        </dl>
+      </div>
+      <div class="card">
+        <h2>Ereignisse</h2>
+        <p class="hint">Gebündelter Verlauf aus Signal/GPS/Auslastung/WireGuard/Multi-WAN/WLAN-Clients/Neustart-Erkennung.</p>
+        <div id="events-timeline" class="peer-list"></div>
+      </div>
+      <div class="card">
+        <h2>System-Auslastung</h2>
+        <div class="quota-block">
+          <div class="quota-label"><span>Load 1 min</span><span id="res-load1-text">--</span></div>
+          <div class="progress-bar"><div class="progress-fill" id="res-load1-fill"></div></div>
+          <svg class="sparkline" id="res-load1-spark" viewBox="0 0 100 24" preserveAspectRatio="none"><polyline points=""></polyline></svg>
+        </div>
+        <div class="quota-block">
+          <div class="quota-label"><span>Load 5 min</span><span id="res-load5-text">--</span></div>
+          <div class="progress-bar"><div class="progress-fill" id="res-load5-fill"></div></div>
+          <svg class="sparkline" id="res-load5-spark" viewBox="0 0 100 24" preserveAspectRatio="none"><polyline points=""></polyline></svg>
+        </div>
+        <div class="quota-block">
+          <div class="quota-label"><span>Load 15 min</span><span id="res-load15-text">--</span></div>
+          <div class="progress-bar"><div class="progress-fill" id="res-load15-fill"></div></div>
+          <svg class="sparkline" id="res-load15-spark" viewBox="0 0 100 24" preserveAspectRatio="none"><polyline points=""></polyline></svg>
+        </div>
+        <div class="quota-block">
+          <div class="quota-label"><span>RAM</span><span id="res-mem-text">--</span></div>
+          <div class="progress-bar"><div class="progress-fill" id="res-mem-fill"></div></div>
+          <svg class="sparkline" id="res-mem-spark" viewBox="0 0 100 24" preserveAspectRatio="none"><polyline points=""></polyline></svg>
+        </div>
+        <div class="quota-block">
+          <div class="quota-label"><span>Speicher (beschreibbar)</span><span id="res-storage-text">--</span></div>
+          <div class="progress-bar"><div class="progress-fill" id="res-storage-fill"></div></div>
+          <svg class="sparkline" id="res-storage-spark" viewBox="0 0 100 24" preserveAspectRatio="none"><polyline points=""></polyline></svg>
+        </div>
+        <p class="hint">Verlaufsgrafik zeigt die letzte Stunde (läuft im Hintergrund mit, auch ohne offenen Browser - setzt nur bei einem Dienst-Neustart zurück).</p>
+      </div>
+      <div class="card">
+        <h2>Standort</h2>
+        <dl class="kv">
+          <dt>GPS</dt><dd id="gps-fix">--</dd>
+          <dt>Position</dt><dd id="gps-position">--</dd>
+          <dt>Höhe</dt><dd id="gps-altitude">--</dd>
+          <dt>Geschwindigkeit</dt><dd id="gps-speed">--</dd>
+          <dt>Kurs</dt><dd id="gps-heading">--</dd>
+          <dt>Satelliten</dt><dd id="gps-satellites">--</dd>
+        </dl>
+        <a id="gps-map-link" href="#" target="_blank" rel="noopener" class="map-link hidden">Position auf OpenStreetMap öffnen →</a>
+      </div>
+      <div class="card">
+        <h2>Mobilfunk</h2>
+        <div class="quota-block">
+          <div class="quota-label"><span>Signal</span><span id="v-signal">--</span></div>
+          <svg class="sparkline" id="res-signal-spark" viewBox="0 0 100 24" preserveAspectRatio="none"><polyline points=""></polyline></svg>
+        </div>
+        <div class="quota-block">
+          <div class="quota-label"><span>Temperatur</span><span id="v-temp">--</span></div>
+          <svg class="sparkline" id="res-temp-spark" viewBox="0 0 100 24" preserveAspectRatio="none"><polyline points=""></polyline></svg>
+        </div>
+        <dl class="kv">
+          <dt>Betreiber</dt><dd id="v-operator">--</dd>
+          <dt>Provider</dt><dd id="v-provider">--</dd>
+          <dt>Netztyp</dt><dd id="v-nettype">--</dd>
+          <dt>Netzstatus</dt><dd id="v-reginfo">--</dd>
+          <dt>Aktive SIM</dt><dd id="v-activesim">--</dd>
+          <dt>Verbindung</dt><dd id="v-mobileconnected">--</dd>
+          <dt>Netzmodus</dt><dd id="v-netmode">--</dd>
+          <dt>Band</dt><dd id="v-band">--</dd>
+          <dt>RSRP / RSRQ / SINR</dt><dd id="v-rsrp">--</dd>
+          <dt>Seriennummer</dt><dd id="v-serial">--</dd>
+          <dt>IMEI</dt><dd id="v-imei">--</dd>
+        </dl>
+      </div>
+      <div class="card">
+        <h2>Mobildaten-Verbrauch</h2>
+        <div class="pill-toggle" id="usage-sim-toggle">
+          <button type="button" class="pill active" data-sim="1">SIM 1</button>
+          <button type="button" class="pill" data-sim="2">SIM 2</button>
+        </div>
+        <div class="table-scroll">
+          <table class="usage-table" id="usage-table">
+            <thead>
+              <tr><th>Zeitraum</th><th>↓</th><th>↑</th><th>Σ</th></tr>
+            </thead>
+            <tbody id="usage-table-body"></tbody>
+          </table>
+        </div>
+        <p class="hint">"Letzte 24h" ist eine Näherung auf den Tageswert seit Mitternacht (der Router führt keine rollierende 24h-Messung). "Insgesamt" läuft seit der letzten Zurücksetzung der Router-internen Statistik, nicht seit Kauf.</p>
+      </div>
+      <div class="card">
+        <h2>Mobildaten-Kontingent</h2>
+        <div id="quota-sim1" class="quota-block hidden">
+          <div class="quota-label"><span>SIM 1</span><span id="quota-sim1-text">--</span></div>
+          <div class="progress-bar"><div class="progress-fill" id="quota-sim1-fill"></div></div>
+          <p class="hint" id="quota-sim1-reset"></p>
+        </div>
+        <div id="quota-sim2" class="quota-block hidden">
+          <div class="quota-label"><span>SIM 2</span><span id="quota-sim2-text">--</span></div>
+          <div class="progress-bar"><div class="progress-fill" id="quota-sim2-fill"></div></div>
+          <p class="hint" id="quota-sim2-reset"></p>
+        </div>
+        <p class="hint" id="quota-none">Kein Datenlimit konfiguriert (RutOS: Mobile Utilities &gt; Data Limit).</p>
+      </div>
+      <div class="card">
+        <h2>Multi-WAN</h2>
+        <div class="table-scroll">
+          <table class="usage-table" id="multiwan-table">
+            <thead>
+              <tr><th>Interface</th><th>Typ</th><th>Status</th><th>Laufzeit</th><th>Traffic</th></tr>
+            </thead>
+            <tbody id="multiwan-table-body"></tbody>
+          </table>
+        </div>
+        <p class="hint">Failover-Verlauf (letzte Wechsel der aktiven WAN-Quelle)</p>
+        <div id="multiwan-history" class="peer-list"></div>
+      </div>
+      <div class="card">
+        <h2>WLAN-Clients</h2>
+        <div class="table-scroll">
+          <table class="usage-table" id="wifi-clients-table">
+            <thead>
+              <tr><th>Gerät</th><th>SSID</th><th>Signal</th><th>Laufzeit</th></tr>
+            </thead>
+            <tbody id="wifi-clients-table-body"></tbody>
+          </table>
+        </div>
+        <p class="hint" id="wifi-clients-empty-hint">Aktuell keine WLAN-Clients verbunden.</p>
+        <p class="hint">Verbindungs-Verlauf (letzte Geräte, die sich verbunden/getrennt haben)</p>
+        <div id="wifi-clients-history" class="peer-list"></div>
+      </div>
+      <div class="card">
+        <h2>Bekannte WLAN-Geräte</h2>
+        <p class="hint">Feste DHCP-Reservierungen - grüner Punkt: aktuell verbunden.</p>
+        <div id="wifi-static-hosts" class="peer-list"></div>
+      </div>
+      <div class="card">
+        <h2>WireGuard</h2>
+        <dl class="kv">
+          <dt>Status</dt><dd id="wg-status">--</dd>
+          <dt>Peers</dt><dd id="wg-peercount">--</dd>
+          <dt>RX / TX (gesamt)</dt><dd id="wg-rxtx">--</dd>
+        </dl>
+        <div class="quota-block">
+          <div class="quota-label"><span>Traffic ↓ (Download)</span><span id="wg-rx-rate">--</span></div>
+          <svg class="sparkline" id="res-wgrx-spark" viewBox="0 0 100 24" preserveAspectRatio="none"><polyline points=""></polyline></svg>
+        </div>
+        <div class="quota-block">
+          <div class="quota-label"><span>Traffic ↑ (Upload)</span><span id="wg-tx-rate">--</span></div>
+          <svg class="sparkline" id="res-wgtx-spark" viewBox="0 0 100 24" preserveAspectRatio="none"><polyline points=""></polyline></svg>
+        </div>
+        <div id="wg-peers" class="peer-list"></div>
+      </div>
+    </section>
+
+    <section id="tab-control" class="tab-panel">
+      <div class="card">
+        <h2>WLAN</h2>
+        <div class="switch-row">
+          <span>WLAN (beide Bänder)</span>
+          <label class="switch"><input type="checkbox" id="sw-wifi"><span class="slider"></span></label>
+        </div>
+        <div class="switch-row">
+          <span>WLAN 2.4GHz</span>
+          <label class="switch"><input type="checkbox" id="sw-wifi24"><span class="slider"></span></label>
+        </div>
+        <div class="switch-row">
+          <span>WLAN 5GHz</span>
+          <label class="switch"><input type="checkbox" id="sw-wifi5"><span class="slider"></span></label>
+        </div>
+      </div>
+      <div class="card">
+        <h2>Mobilfunk</h2>
+        <div class="switch-row">
+          <span>Mobildaten</span>
+          <label class="switch"><input type="checkbox" id="sw-mobiledata"><span class="slider"></span></label>
+        </div>
+        <div class="switch-row">
+          <span>SIM-Karte</span>
+          <select id="sel-sim">
+            <option value="1">SIM 1</option>
+            <option value="2">SIM 2</option>
+          </select>
+        </div>
+        <button id="btn-mobile-restart">Mobilfunk-Verbindung neu starten</button>
+      </div>
+      <div class="card">
+        <h2>Verbindungstest</h2>
+        <dl class="kv">
+          <dt>Status</dt><dd id="speedtest-status">--</dd>
+          <dt>Download</dt><dd id="speedtest-down">--</dd>
+          <dt>Upload</dt><dd id="speedtest-up">--</dd>
+          <dt>Server</dt><dd id="speedtest-server">--</dd>
+        </dl>
+        <button id="btn-speedtest">Speedtest starten</button>
+        <p class="hint">Läuft über die aktive Internetverbindung (Mobilfunk/WLAN/Ethernet, je nach Multi-WAN-Priorität) und dauert ca. 20-40s.</p>
+      </div>
+      <div class="card">
+        <h2>Gerät</h2>
+        <button id="btn-reboot" class="danger">Router neu starten</button>
+      </div>
+    </section>
+
+    <section id="tab-admin" class="tab-panel">
+      <div class="card">
+        <h2>Dienst</h2>
+        <dl class="kv">
+          <dt>Version</dt><dd id="agent-version">--</dd>
+          <dt>Status</dt><dd id="agent-status-text">--</dd>
+          <dt>Letztes Update vor</dt><dd id="agent-age">--</dd>
+          <dt>Starts seit Router-Neustart</dt><dd id="agent-start-count">--</dd>
+          <dt>Router-Firmware</dt><dd id="fw-current-text">--</dd>
+          <dt>Neueste stabile Version</dt><dd id="fw-stable-text">--</dd>
+          <dt>Neueste Version (latest)</dt><dd id="fw-update-text">--</dd>
+        </dl>
+        <p class="hint">Nach einem Firmware-Update muss rut-agent von Hand neu installiert werden (siehe README.md "Firmware-Updates") - RutOS' eigener Update-Check hier ist nur ein Hinweis, kein automatischer Schutz davor.</p>
+        <button id="btn-restart">Dienst neu starten</button>
+      </div>
+      <div class="card">
+        <h2>Logs</h2>
+        <pre id="agent-logs" class="log-view">--</pre>
+        <button id="btn-logs-refresh">Aktualisieren</button>
+        <p class="hint">Zeigt die letzten Systemlog-Zeilen zu "rut-agent" (Dienst-Start/Stopp, Fehler) - ohne SSH.</p>
+      </div>
+      <div class="card">
+        <h2>Konfiguration</h2>
+        <form id="config-form">
+          <div class="switch-row config-switch-row">
+            <span>MQTT aktiv (Broker-Verbindung)</span>
+            <label class="switch"><input type="checkbox" id="cfg-mqtt-enabled"><span class="slider"></span></label>
+          </div>
+          <p class="hint">Bei "aus" sammelt der Dienst weiter lokal (dieses GUI bleibt nutzbar), sendet aber nichts mehr an den Broker und nimmt keine MQTT-Kommandos mehr an. Wirkt erst nach Dienst-Neustart.</p>
+          <label>MQTT-Broker Host <input type="text" id="cfg-mqtt-host"></label>
+          <label>MQTT-Broker Port <input type="number" id="cfg-mqtt-port"></label>
+          <label>MQTT-Benutzer <input type="text" id="cfg-mqtt-user"></label>
+          <label>MQTT-Passwort <input type="password" id="cfg-mqtt-pass" placeholder="unverändert lassen = leer"></label>
+          <label>MAC-Interface <input type="text" id="cfg-mac-iface"></label>
+          <label>Poll-Intervall System (s) <input type="number" id="cfg-poll-system"></label>
+          <label>Poll-Intervall Datenverbrauch (s) <input type="number" id="cfg-poll-datausage"></label>
+          <div class="switch-row config-switch-row">
+            <span>WireGuard-Monitoring aktiv</span>
+            <label class="switch"><input type="checkbox" id="cfg-wg-enabled"><span class="slider"></span></label>
+          </div>
+          <label>WireGuard-Intervall (s) <input type="number" id="cfg-wg-interval"></label>
+          <label>WireGuard Handshake-Timeout (s) <input type="number" id="cfg-handshake-timeout"></label>
+          <button type="submit">Speichern</button>
+        </form>
+        <p id="config-note"></p>
+        <button id="btn-config-export" type="button">Config exportieren</button>
+        <p class="hint">Lädt die aktuelle Konfiguration als Textdatei herunter (MQTT-Passwort bewusst nicht im Klartext enthalten) - nützlich als Sicherung vor einem Firmware-Update oder Router-Tausch.</p>
+      </div>
+      <div class="card">
+        <h2>Sitzung</h2>
+        <button id="btn-logout">Abmelden</button>
+      </div>
+    </section>
+  </main>
+</div>
+
+<script src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,98 @@
+#!/bin/sh
+# postinst - laeuft nach opkg install/upgrade, wenn alle Paketdateien
+# (siehe data.tar.gz = files/) schon an ihrem Zielort liegen (live
+# geprueft: Dateien unter /etc/... landen dank Teltonikas opkg-Aufbau
+# WIRKLICH unter /etc/..., alles andere (usr/, www/) unter
+# /usr/local/... - siehe docs/technik.md "IPK-Paket"). Legt die eigene
+# uhttpd-Instanz an (falls noch nicht vorhanden) und (neu)startet den
+# Dienst - macht denselben Job wie install.sh's letzte zwei Schritte,
+# nur als Paket-Hook statt SSH-Choreografie.
+
+GUI_PORT="${RUT_AGENT_GUI_PORT:-8080}"
+GUI_PORT_HTTPS="${RUT_AGENT_GUI_PORT_HTTPS:-8443}"
+CERT_FILE="/etc/certificates/uhttpd.crt"
+KEY_FILE="/etc/certificates/uhttpd.key"
+
+if ! uci get uhttpd.rut_agent >/dev/null 2>&1; then
+	uci set uhttpd.rut_agent=uhttpd
+	uci set uhttpd.rut_agent.listen_http="$GUI_PORT"
+	uci set uhttpd.rut_agent.home='/usr/local/www'
+	uci set uhttpd.rut_agent.cgi_prefix='/cgi-bin'
+	uci set uhttpd.rut_agent.no_dirlists='1'
+	uci commit uhttpd
+fi
+
+# HTTPS zusaetzlich zu HTTP, mit Teltonikas EIGENEM Zertifikat (dasselbe,
+# das https://<router-ip>/ auch nutzt) statt einem eigenen - siehe
+# docs/technik.md "GUI". Eigener Block AUSSERHALB des if oben, damit ein
+# Upgrade einer VOR dieser Version installierten Instanz die Option
+# ebenfalls nachtraeglich bekommt. "enable_https=1" ist zusaetzlich zu
+# "listen_https"/"cert"/"key" noetig - /etc/init.d/uhttpd's
+# start_instance() liest diese drei sonst gar nicht erst aus (live
+# gefunden: kein Fehler, einfach stillschweigend kein -s-Flag in der
+# uhttpd-Kommandozeile).
+if [ -r "$CERT_FILE" ] && [ -r "$KEY_FILE" ]; then
+	uci set uhttpd.rut_agent.enable_https='1'
+	uci set uhttpd.rut_agent.listen_https="$GUI_PORT_HTTPS"
+	uci set uhttpd.rut_agent.cert="$CERT_FILE"
+	uci set uhttpd.rut_agent.key="$KEY_FILE"
+	uci commit uhttpd
+fi
+
+# Firmware-Update-Sicherheitsnetz (siehe docs/technik.md "Firmware-Updates"):
+# rut-agent ist kein Teltonika-eigenes Paket, steht daher in keinem
+# /lib/upgrade/keep.d/* - ohne diesen Eintrag wuerde ein Firmware-Update
+# rut-agent ersatzlos loeschen. BEGIN/END-Marker statt einzelner
+# Zeilen-Matches: idempotent (kein Duplikat bei erneutem Upgrade) und
+# leicht wartbar (Entfernungslogik in ipk/prerm/uninstall.sh loescht
+# ohnehin nur "alles zwischen den Markern", unabhaengig vom Inhalt).
+# Block bei JEDER Installation neu schreiben (statt nur wenn er fehlt),
+# damit neue Pfade (z.B. die rc.d-Autostart-Links) auch bei bestehenden
+# Installationen nachgezogen werden.
+touch /etc/sysupgrade.conf
+sed -i "/# BEGIN rut-agent/,/# END rut-agent/d" /etc/sysupgrade.conf
+if true; then
+	{
+		echo "# BEGIN rut-agent (siehe docs/technik.md, Abschnitt Firmware-Updates)"
+		echo "/etc/rut-agent.conf"
+		echo "/etc/init.d/rut-agent"
+		echo "/usr/local/usr/bin/rut-agent.sh"
+		echo "/usr/local/usr/lib/rut-agent/"
+		echo "/usr/local/www/rut-agent/"
+		echo "/usr/local/www/cgi-bin/rut-agent-api"
+		echo "/etc/rc.d/S95rut-agent"
+		echo "/etc/rc.d/K05rut-agent"
+		echo "/etc/backup_packages/rut-agent.ipk"
+		echo "/usr/local/usr/share/rut-agent/"
+		echo "# END rut-agent"
+	} >> /etc/sysupgrade.conf
+fi
+
+# opkg-Nachzug nach einem RutOS-Update ueber RutOS' eigenen "Package
+# Restore" (/sbin/package_restore.lua, beim Boot): dort liegende *.ipk in
+# /etc/backup_packages/ werden nach einem Firmware-Update automatisch per
+# opkg installiert (und danach von RutOS geloescht - daher die dauerhafte
+# Master-Kopie, aus der hier bei jeder Installation neu aufgefuellt wird).
+# Quelle ist die gerade installierte Datei (/tmp/rut-agent_<version>_all.ipk
+# bzw. der Restore-Zwischenordner); fehlt sie, bleibt alles wie es ist.
+ver="$(cat /usr/local/usr/lib/rut-agent/VERSION 2>/dev/null)"
+master_dir=/usr/local/usr/share/rut-agent
+mkdir -p "$master_dir" /etc/backup_packages
+for cand in "/tmp/rut-agent_${ver}_all.ipk" /tmp/backup_packages/rut-agent*.ipk; do
+	if [ -f "$cand" ]; then
+		cp -f "$cand" "$master_dir/rut-agent.ipk"
+		break
+	fi
+done
+[ -f "$master_dir/rut-agent.ipk" ] && cp -f "$master_dir/rut-agent.ipk" /etc/backup_packages/rut-agent.ipk
+
+/etc/init.d/rut-agent enable
+/etc/init.d/rut-agent restart
+/etc/init.d/uhttpd restart
+
+echo "rut-agent: GUI unter http://<router-ip>:${GUI_PORT}/rut-agent/ (Login mit normalem RutOS-Benutzer)."
+if [ -r "$CERT_FILE" ] && [ -r "$KEY_FILE" ]; then
+	echo "rut-agent: auch per HTTPS unter https://<router-ip>:${GUI_PORT_HTTPS}/rut-agent/ (Zertifikatswarnung im Browser ist normal - Teltonikas eigenes selbstsigniertes Zertifikat)."
+fi
+
+exit 0
